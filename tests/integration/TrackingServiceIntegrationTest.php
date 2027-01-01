@@ -19,6 +19,8 @@ use livehand\abtestcraft\services\TrackingService;
 use livehand\abtestcraft\ABTestCraft;
 use DateTime;
 use livehand\abtestcraft\tests\Support\TestVariants;
+use yii\queue\ExecEvent;
+use yii\queue\Queue;
 
 /**
  * Integration tests for TrackingService
@@ -548,6 +550,32 @@ class TrackingServiceIntegrationTest extends Unit
      * Slots are removed with the test (FK cascade), so nothing is left behind.
      * One conversion claims two slots: its goal type and '*' (any goal).
      */
+    /**
+     * Their browser put them in the test, on a copy of the page from Cloudflare, and its report hasn't arrived: what
+     * they do counts by their cookies. Not in a test that's over, nor in a queue job, which is about somebody else.
+     */
+    public function testWhoeverOnlyTheirCookiesKnowOfCountsInTheirOwnRequest(): void
+    {
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $this->createTestRecord()->id);
+        $over = clone $test;
+        $over->status = Test::STATUS_COMPLETED;
+        [$cookie, $value] = ABTestCraft::getInstance()->assignment->cookieOf($test, 'variant');
+        $_COOKIE = ['_abtestcraft_vid' => StringHelper::UUID(), $cookie => $value] + $_COOKIE;
+        $buy = fn(Test $test): bool => $this->service->recordConversion($test, Goal::TYPE_CUSTOM);
+        $visitors = static fn(): int => (int) VisitorRecord::find()->where(['testId' => $test->id])->count();
+        $queue = Craft::$app->getQueue();
+        $job = new ExecEvent(['id' => 'r57', 'ttr' => 300, 'attempt' => 1]);
+        try {
+            $this->assertSame([false, 0], [$buy($over), $visitors()]);
+            $queue->trigger(Queue::EVENT_BEFORE_EXEC, $job);
+            $this->assertSame([false, 0], [$buy($test), $visitors()]);
+            $queue->trigger(Queue::EVENT_AFTER_EXEC, $job);
+            $this->assertSame([true, 1], [$buy($test), $visitors()]);
+        } finally {
+            unset($_COOKIE['_abtestcraft_vid'], $_COOKIE[$cookie]);
+        }
+    }
+
     public function testVisitorGoalSlotsAreDeletedWithTest(): void
     {
         $this->convertSequence(Settings::COUNTING_PER_GOAL_TYPE, ['phone']);

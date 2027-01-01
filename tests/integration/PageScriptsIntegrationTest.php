@@ -132,7 +132,8 @@ class PageScriptsIntegrationTest extends Unit
             0,
             3,
         ));
-        $this->assertSame(['variant.0123456789ab', '1'], array_slice(array_values($result['cookies']), 0, 2));
+        // (Its ending tells the server who made it)
+        $this->assertSame(['variant.0123456789ab.new', '1'], array_slice(array_values($result['cookies']), 0, 2));
         $this->assertMatchesRegularExpression(
             '/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/D',
             $result['cookies']['_abtestcraft_vid'],
@@ -197,7 +198,7 @@ class PageScriptsIntegrationTest extends Unit
             '_abtestcraft_1_other' => 'control.ba9876543210',
             '_abtestcraft_on' => '1',
             '_abtestcraft_vid' => 'their-id',
-            '_abtestcraft_1_hero' => 'variant.0123456789ab',
+            '_abtestcraft_1_hero' => 'variant.0123456789ab.new',
         ], array_slice($result['cookies'], 0, 4));
     }
 

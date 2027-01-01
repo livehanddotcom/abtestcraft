@@ -33,6 +33,7 @@ use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\CommerceService;
 use livehand\abtestcraft\services\StatsService;
+use livehand\abtestcraft\services\TrackingService;
 use livehand\abtestcraft\widgets\TestsWidget;
 use yii\web\Response;
 use livehand\abtestcraft\tests\Support\Statements;
@@ -559,6 +560,13 @@ class ControlPanelPagesIntegrationTest extends Unit
 
         $html = $this->results($test);
         $this->assertStringContainsString('% of visitors are seeing the variant, but the test sends', $html);
+
+        // R57-O3-1: the variant has others, who were never counted
+        $this->addMissedVisitors($test, 500);
+        $html = (string) preg_replace('/\s+/', ' ', html_entity_decode($this->results($test), ENT_QUOTES));
+        $this->assertStringContainsString("Some visitors weren't counted. 500 of the 2,000 visitors of the variant were only", strip_tags($html));
+        $this->assertStringNotContainsString('% of visitors are seeing the variant', $html);
+        $this->assertStringContainsString('known of later: Original 0 / Variant 500', ABTestCraft::getInstance()->diagnostics->build($test));
     }
 
     /**
@@ -570,11 +578,14 @@ class ControlPanelPagesIntegrationTest extends Unit
         $cases = [
             'split' => [[24000, 2400, 16000, 1920], "Visitors aren't split as the test is set to: the split is Original 60%, Variant 40%, but it should be Original 50%, Variant 50%."],
             'none' => [[16000, 1600, 16000, 0], "The variant has no form submissions, though about 1,600 were expected at the other versions' rate."],
+            'uncounted' => [[16000, 1600, 15600, 1716], "The variant is missing visitors: 1,000 of its 15,600 were only counted when they came back or reached a goal, as their browser's report of the first page didn't arrive.", 1000],
         ];
-        foreach ($cases as $case => [$numbers, $why]) {
+        foreach ($cases as $case => $of) {
+            [$numbers, $why, $missed] = $of + [2 => 0];
             $name = "000 Doubt {$case} " . StringHelper::randomString(4);
             $test = $this->createTest(['name' => $name, 'startedAt' => '-20 days', 'primaryGoalType' => Goal::TYPE_FORM]);
             $this->addStats($test, ...$numbers);
+            $this->addMissedVisitors($test, $missed);
 
             $link = ABTestCraft::getInstance()->shareLinks->create($test, ShareLink::TYPE_REPORT, 7);
             $pages = ['results' => $this->results($test), 'link' => $this->report($link->token)['html']];
@@ -602,10 +613,13 @@ class ControlPanelPagesIntegrationTest extends Unit
         foreach ([
             'split' => [[600, 60, 400, 40], "Visitors aren't split as configured."],
             'missing' => [[500, 50, 500, 0], 'One version has no conversions for a goal.'],
-        ] as $case => [$numbers, $warning]) {
+            'uncounted' => [[600, 60, 500, 60], "Some visitors weren't counted.", 100],
+        ] as $case => $of) {
+            [$numbers, $warning, $missed] = $of + [2 => 0];
             $name = "000 Early {$case} " . StringHelper::randomString(4);
             $test = $this->createTest(['name' => $name, 'primaryGoalType' => Goal::TYPE_FORM]);
             $this->addStats($test, ...$numbers);
+            $this->addMissedVisitors($test, $missed);
             $this->assertFalse(ABTestCraft::getInstance()->stats->getTestStats($test)['verdictReady']);
             $list = $this->page('tests/index', ['status' => 'all']);
             Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
@@ -2945,6 +2959,14 @@ class ControlPanelPagesIntegrationTest extends Unit
         $addOneOfEach();
         $this->assertSame([6, $others, $tests + 12], $count());
         $this->assertLessThan(15, $others);
+    }
+
+    /** So many of the variant's visitors weren't known of when they came */
+    private function addMissedVisitors(Test $test, int $visitors): void
+    {
+        if ($visitors > 0) {
+            $this->insertStats($test, (new DateTime())->format('Y-m-d'), 'variant', TrackingService::MISSED, $visitors, 0);
+        }
     }
 
     /**

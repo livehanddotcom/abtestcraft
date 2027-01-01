@@ -15,11 +15,13 @@ use livehand\abtestcraft\migrations\m261126_000001_per_visitor_stats;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\StatsService;
+use livehand\abtestcraft\services\TrackingService;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -393,6 +395,89 @@ class PerVisitorStatsIntegrationTest extends Unit
         // The same numbers match a 40% split
         $test->getFirstVariant()->trafficShare = 40;
         $this->assertFalse(ABTestCraft::getInstance()->stats->getTestStats($test)['srm']['detected']);
+    }
+
+    /**
+     * R57-O3-1: with pages from Cloudflare, a visitor is counted when their browser reports the page. Something stopped
+     * the reports of one version for a minute. Those who reached the goal were found there, and nobody knew of the
+     * others: so that version won.
+     *
+     * @dataProvider visitorsWhoWereMissed
+     * @param array<string, array{int, int, int}> $versions Visitors, converted ones, and how many were missed at first
+     * @param string|null $lacks The version whose results can't be relied on, for the visitors it lacks
+     */
+    public function testAWinnerHasToBeOneWithTheVisitorsNobodyCounted(
+        array $versions,
+        ?string $winner,
+        ?string $lacks,
+        bool $isSplitOff = false,
+    ): void {
+        $test = $this->createTest(['startedAt' => '-10 days'], count($versions) - 1);
+        foreach ($versions as $version => [$visitors, $converted, $missed]) {
+            $this->addStats($test, $version, visitors: $visitors, converted: $converted);
+            if ($missed > 0) {
+                $this->addStats($test, $version, visitors: $missed, goalType: TrackingService::MISSED);
+            }
+        }
+
+        $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+
+        $this->assertSame([$winner, $lacks], [$stats['winner'], $stats['lacksVisitors']]);
+        $this->assertSame($isSplitOff, $stats['srm']['detected']);
+        $this->assertSame(array_map(fn(array $numbers) => $numbers[2], $versions), $stats['missedVisitors']);
+        $this->assertSame($lacks === null ? null : 'missingVisitors', $stats['doubt']['reason'] ?? null);
+        // It isn't a goal, and they're already among the visitors
+        $this->assertArrayNotHasKey(TrackingService::MISSED, $stats['goalStats']);
+        $this->assertSame(array_map(fn(array $numbers) => $numbers[0], $versions), $stats['visitors']);
+        foreach ($versions as $version => [$visitors]) {
+            $this->assertSame($visitors, $stats['dailyStats'][0][$version]['visitors']);
+        }
+    }
+
+    /** @return array<string, array<mixed>> */
+    public static function visitorsWhoWereMissed(): array
+    {
+        return [
+            // 180 came to each after the first 150. Of the variant's, 126 reached the goal
+            'the variant lacks 54' => [
+                ['control' => [330, 201, 0], 'variant' => [276, 201, 126]], 'variant', 'variant', true,
+            ],
+            'the variant lacks 30, which alone could be chance' => [
+                ['control' => [400, 200, 0], 'variant' => [370, 215, 30]], 'variant', 'variant',
+            ],
+            'the original lacks them' => [
+                ['control' => [370, 215, 30], 'variant' => [400, 200, 0]], 'control', 'control',
+            ],
+            'one of two variants lacks them' => [
+                ['control' => [400, 200, 0], 'variant' => [400, 208, 0], 'variant2' => [350, 215, 50]],
+                'variant2', 'variant2', true,
+            ],
+            'nobody was missed' => [['control' => [400, 200, 0], 'variant' => [370, 215, 0]], 'variant', null],
+            'as many in each version, as with a blocker' => [
+                ['control' => [400, 200, 14], 'variant' => [370, 215, 16]], 'variant', null,
+            ],
+            'it wins with them, too' => [
+                ['control' => [3000, 300, 0], 'variant' => [2970, 390, 20]], 'variant', null,
+            ],
+            'the one that loses lacks them' => [
+                ['control' => [400, 200, 0], 'variant' => [370, 150, 30]], 'control', null,
+            ],
+            'there\'s no winner' => [['control' => [3000, 300, 0], 'variant' => [2946, 312, 126]], null, null],
+        ];
+    }
+
+    /** The same for the guardrail: a variant seems to do worse than an original that lacks those who didn't convert */
+    public function testTheGuardrailWaitsIfTheOriginalLacksVisitors(): void
+    {
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        $test->guardrail = ['enabled' => true, 'drop' => 10] + Test::GUARDRAIL_DEFAULTS;
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 1600, converted: 960);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 1800, converted: 900);
+        $triggers = fn(): bool => ABTestCraft::getInstance()->stats->getSummaryStats($test)['guardrail']['shouldTrigger'];
+        $this->assertTrue($triggers(), 'It does worse');
+
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 300, goalType: TrackingService::MISSED);
+        $this->assertFalse($triggers(), 'With 200 more who didn’t convert, the original does as well as the variant');
     }
 
     /**
@@ -998,7 +1083,7 @@ class PerVisitorStatsIntegrationTest extends Unit
         $this->assertNull($stats['improvement']);
     }
 
-    private function createTest(array $attributes = []): Test
+    private function createTest(array $attributes = [], int $variants = 1): Test
     {
         [$controlId, $variantId] = $this->entryIds();
 
@@ -1013,7 +1098,9 @@ class PerVisitorStatsIntegrationTest extends Unit
             $record->startedAt = Db::prepareDateForDb(new DateTime($attributes['startedAt']));
         }
         $record->save(false);
-        TestVariants::add($record->id, $variantId);
+        foreach (array_slice(Variant::KEYS, 0, $variants) as $key) {
+            TestVariants::add($record->id, $variantId, share: $variants === 1 ? 50 : 33, key: $key);
+        }
         $this->testIds[] = (int) $record->id;
 
         return ABTestCraft::getInstance()->tests->getTestById((int) $record->id);

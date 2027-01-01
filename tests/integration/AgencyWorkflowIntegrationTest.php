@@ -1158,6 +1158,7 @@ class AgencyWorkflowIntegrationTest extends Unit
     {
         return [
             'split' => [[6000, 600, 4000, 520], null, "Visitors aren't split as the test is set to: the split is Original 60%, Variant 40%"],
+            'visitors nobody counted' => [[6000, 600, 5880, 660, 80], null, 'The variant is missing visitors: 80 of its 5,880 were only counted when they came back or reached a goal'],
             'no conversions' => [[3000, 300, 3000, 0], null, 'The variant has no form submissions, though about 300 were expected'],
         ];
     }
@@ -1221,14 +1222,23 @@ class AgencyWorkflowIntegrationTest extends Unit
         $this->addStats($test, 9000, 900, 1000, 130);
         Db::update('{{%abtestcraft_daily_stats}}', ['date' => (new DateTime('-8 days'))->format('Y-m-d')], ['testId' => $test->id]);
         $this->addStats($test, 3000, 300, 3000, 390);
+        // (R57-O3-1: and of the day before, visitors who were missed when they came)
+        $missed = fn(int $visitors, string $day) => Db::insert('{{%abtestcraft_daily_stats}}', [
+            'testId' => $test->id, 'date' => (new DateTime($day))->format('Y-m-d'), 'variant' => 'variant',
+            'goalType' => TrackingService::MISSED, 'visitors' => $visitors,
+        ]);
+        $missed(70, '-8 days');
         $stats = fn() => ABTestCraft::getInstance()->stats->getSummaryStats($test);
-        $this->assertSame('split', $stats()['doubt']['reason'] ?? null, 'As if it had been 50/50 all along');
+        $this->assertSame('missingVisitors', $stats()['doubt']['reason'] ?? null, 'As if it had been 50/50 all along');
 
         $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [['label' => 'Traffic split', 'from' => '10%', 'to' => '50%']]]);
         Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-5 days'))], ['id' => $item->id]);
         $this->assertFalse($stats()['srm']['detected']);
         $this->assertNull($stats()['doubt']);
 
+        $missed(300, '-1 day');
+        $this->assertSame([true, 'missingVisitors'], [$stats()['srm']['detected'], $stats()['doubt']['reason'] ?? null]);
+        DailyStatsRecord::deleteAll(['testId' => $test->id, 'goalType' => TrackingService::MISSED]);
         ABTestCraft::getInstance()->rules->checkTest($test);
         $this->assertTrue(ABTestCraft::getInstance()->tests->getTestById($test->id)->isServingWinner());
     }
@@ -1366,8 +1376,18 @@ class AgencyWorkflowIntegrationTest extends Unit
         }
     }
 
-    private function addStats(Test $test, int $controlVisitors, int $controlConverted, int $variantVisitors, int $variantConverted): void
-    {
+    /** @param int $missed How many of the variant's visitors were missed when they came */
+    private function addStats(
+        Test $test,
+        int $controlVisitors,
+        int $controlConverted,
+        int $variantVisitors,
+        int $variantConverted,
+        int $missed = 0,
+    ): void {
+        for ($i = 0; $i < $missed; $i++) {
+            ABTestCraft::getInstance()->tracking->recordMissedVisitor($test, Test::VARIANT_VARIANT);
+        }
         foreach ([
             Test::VARIANT_CONTROL => [$controlVisitors, $controlConverted],
             Test::VARIANT_VARIANT => [$variantVisitors, $variantConverted],

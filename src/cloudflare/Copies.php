@@ -322,7 +322,9 @@ final class Copies extends Component
         if (!$test?->isRunning() || !$test->isVersionActive($label)) {
             return false;
         }
-        $theirs = $plugin->assignment->getOrAssignVariant($test, false, false);
+        $theirs = $isFirst
+            ? $plugin->assignment->joinReported($test)
+            : $plugin->assignment->getOrAssignVariant($test, false, false);
         if ($theirs !== $label) {
             // (Someone new can have opened the page twice at once, and be in the version of the other one)
             if ($theirs !== null && !$isFirst) {

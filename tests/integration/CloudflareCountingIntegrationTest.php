@@ -47,6 +47,7 @@ final class CloudflareCountingIntegrationTest extends Unit
         $this->assertArrayNotHasKey(self::COOKIE, $answer['newCookies'], 'Their next page has their copy’s name');
         $visitor = VisitorRecord::findOne(['visitorId' => $answer['cookies']['_abtestcraft_vid']]);
         $this->assertSame('variant', $visitor?->variant);
+        $this->assertSame(['control' => 0, 'variant' => 0], $this->missed());
 
         // The same page again, in the browser's own memory
         $this->join($copy, cookies: $answer['cookies'], isView: false);
@@ -484,6 +485,8 @@ final class CloudflareCountingIntegrationTest extends Unit
             $this->join($copy, cookies: $cookies);
             $this->assertSame([$before[0], ++$before[1]], $this->counted());
         }
+        // (R57-O3-1: of those whose report never comes, only such are known of)
+        $this->assertSame(['control' => 0, 'variant' => 2], $this->missed());
 
         // Someone who isn't in a test, and someone who made it up
         $made = ["_abtestcraft_{$this->test->siteId}_{$this->test->handle}" => 'variant.000000000000'];
@@ -493,6 +496,33 @@ final class CloudflareCountingIntegrationTest extends Unit
         }
         $this->assertSame($before, $this->counted());
         $this->assertSame(1, $this->convertedVisitors($this->test, Goal::TYPE_PHONE));
+    }
+
+    /** Their first report never got here. They come back, and this server knows them by the cookie from the page. */
+    public function testWhoeverComesBackIsCountedIfTheirReportWasLost(): void
+    {
+        $this->haveCopies();
+        $before = $this->counted();
+        $cookie = "_abtestcraft_{$this->test->siteId}_{$this->test->handle}";
+        $cookies = $this->cookiesFrom($this->open(1, 2));
+        $this->assertStringEndsWith('.new', $cookies[$cookie], 'The browser’s');
+
+        $page = $this->visit(1, $cookies, headers: [self::RAY]);
+
+        $this->assertStringContainsString('<p id="page-version">variant', $page['body']);
+        $this->assertSame([$before[0] + 1, $before[1] + 1], $this->counted());
+        $this->assertSame(['control' => 0, 'variant' => 1], $this->missed());
+        $this->assertSame($this->cookieFor($this->test, 'variant'), $page['newCookies'][$cookie], 'This server’s');
+        $this->assertSame($cookies['_abtestcraft_vid'], $page['cookies']['_abtestcraft_vid']);
+        $this->visit(1, $page['cookies'], headers: [self::RAY]);
+        $this->assertSame([$before[0] + 1, $before[1] + 2], $this->counted());
+        $this->assertSame(['control' => 0, 'variant' => 1], $this->missed());
+    }
+
+    /** @return array<string, int> Of each version's visitors, those who were missed when they came */
+    private function missed(): array
+    {
+        return ABTestCraft::getInstance()->stats->getSummaryStats($this->test)['missedVisitors'];
     }
 
     /**

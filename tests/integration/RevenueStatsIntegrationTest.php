@@ -19,6 +19,7 @@ use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\CommerceService;
 use livehand\abtestcraft\services\StatsService;
+use livehand\abtestcraft\services\TrackingService;
 
 /**
  * Revenue results (1.9.0): revenue per visitor judged with Welch's t-test,
@@ -89,6 +90,33 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertEqualsWithDelta(10.0, $revenue['comparisons']['variant']['averageOrder']['difference'], 1e-9);
         $this->assertLessThan(20.0, $revenue['comparisons']['variant']['liftRange']['lower']);
         $this->assertGreaterThan(20.0, $revenue['comparisons']['variant']['liftRange']['upper']);
+    }
+
+    /**
+     * R57-O3-1, here for revenue: with pages from Cloudflare, something stopped the reports of 260 of the variant's
+     * visitors. Those of them who bought were found by their orders, and nobody knew of the other 130. With those, more
+     * of its visitors still buy, but they don't spend more.
+     */
+    public function testAWinnerByRevenueHasToBeOneWithTheVisitorsNobodyCounted(): void
+    {
+        $test = $this->createTest();
+        $this->visitors($test, ['control' => 4000, 'variant' => 3870], ['control' => 2000, 'variant' => 2200]);
+        $this->buyers($test, 'control', array_fill(0, 2000, 50.0));
+        $this->buyers($test, 'variant', array_fill(0, 2200, 46.25));
+        $result = static function () use ($test): array {
+            $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+
+            return [$stats['judgedOn'], $stats['winner'], $stats['lacksVisitors'], $stats['doubt']['reason'] ?? null];
+        };
+        $this->assertSame([Goal::JUDGE_REVENUE, 'variant', null, null], $result());
+
+        $now = Db::prepareDateForDb(new DateTime());
+        Db::insert('{{%abtestcraft_daily_stats}}', [
+            'testId' => $test->id, 'date' => (new DateTime('-1 day'))->format('Y-m-d'), 'variant' => 'variant',
+            'goalType' => TrackingService::MISSED, 'visitors' => 130, 'dateCreated' => $now, 'dateUpdated' => $now,
+            'uid' => StringHelper::UUID(),
+        ]);
+        $this->assertSame([Goal::JUDGE_REVENUE, 'variant', 'variant', 'missingVisitors'], $result());
     }
 
     public function testTwoLargeOrdersCanLeaveTheRevenueChangeWithoutAnUpperLimit(): void

@@ -47,6 +47,9 @@ class StatsService extends Component
     /** ...once at least this many visitors are in the test */
     private const SRM_MIN_VISITORS = 100;
 
+    /** Visitors who were missed are what's wrong with the split, if one version's share of them is this unlikely */
+    private const MISSED_P_VALUE = 0.05;
+
     /** Conversions expected of a version with none, for it to be called unable to convert (see findMissingGoals()) */
     private const MISSING_GOAL_EXPECTED = 10;
 
@@ -279,7 +282,8 @@ class StatsService extends Component
 
     /**
      * Sums of the daily stats per test, version and goal type ('*' for the
-     * all-goals row)
+     * all-goals row, which also has the visitors who were missed when they
+     * came)
      *
      * @param int[] $testIds
      * @return array<int, array<string, array<string, array<string, int>>>> testId => variant => goal => counts
@@ -301,14 +305,21 @@ class StatsService extends Component
             ->groupBy(['testId', 'variant', 'goalType'])
             ->all();
 
-        $totals = [];
+        $totals = $missed = [];
         foreach ($rows as $row) {
+            if ($row['goalType'] === TrackingService::MISSED) {
+                $missed[] = $row;
+                continue;
+            }
             $totals[(int) $row['testId']][$row['variant']][$row['goalType'] ?? TrackingService::ANY_GOAL] = [
                 'impressions' => (int) $row['impressions'],
                 'conversions' => (int) $row['conversions'],
                 'visitors' => (int) $row['visitors'],
                 'convertedVisitors' => (int) $row['convertedVisitors'],
             ];
+        }
+        foreach ($missed as ['testId' => $testId, 'variant' => $version, 'visitors' => $count]) {
+            $totals[(int) $testId][$version][TrackingService::ANY_GOAL]['missed'] = (int) $count;
         }
 
         return $totals;
@@ -389,12 +400,14 @@ class StatsService extends Component
         $activeVariants = array_values(array_diff($active, [Test::VARIANT_CONTROL]));
 
         $visitors = $pageViews = $conversions = $converted = $conversionRates = $pagesPerVisitor = $intervals = [];
+        $missed = [];
         // Unrounded rates (proportions): comparisons, ranges and the planned sample use these, as rates
         // rounded to 0.01% would be far off on low-rate tests (0.123% against 0.127% shows as 0.12% and 0.13%)
         $rates = [];
         foreach ($versions as $version) {
             $all = $totals[$version][TrackingService::ANY_GOAL] ?? [];
             $visitors[$version] = $all['visitors'] ?? 0;
+            $missed[$version] = $all['missed'] ?? 0;
             $pageViews[$version] = $all['impressions'] ?? 0;
             $conversions[$version] = $all['conversions'] ?? 0;
             $converted[$version] = $totals[$version][$primaryKey]['convertedVisitors'] ?? 0;
@@ -411,44 +424,12 @@ class StatsService extends Component
             ? $this->buildRevenue($test, $visitors, $revenue ?? [], $activeVariants)
             : null;
         $judgeOnRevenue = $revenueStats !== null && $this->judgesOnRevenue($test);
+        $judgedRevenue = $judgeOnRevenue ? $revenueStats : null;
         // What "better" means: the conversion rate, or revenue per visitor
-        $metric = $judgeOnRevenue
-            ? array_map(fn(array $v) => $v['revenuePerVisitor'], $revenueStats['versions'])
-            : $rates;
+        $metric = self::metricOf($rates, $judgedRevenue);
 
-        // Each variant against the original
-        $comparisons = [];
-        foreach ($test->getVariantKeys() as $key) {
-            if ($judgeOnRevenue) {
-                $comparison = $revenueStats['comparisons'][$key];
-                $comparisons[$key] = [
-                    'confidence' => round(1 - $comparison['pValue'], 4),
-                    'chiSquared' => 0.0,
-                    'pValue' => $comparison['pValue'],
-                    'improvement' => $comparison['lift'],
-                    'active' => in_array($key, $activeVariants, true),
-                ];
-                continue;
-            }
-            $significance = $this->calculateSignificance(
-                $visitors[Test::VARIANT_CONTROL],
-                $converted[Test::VARIANT_CONTROL],
-                $visitors[$key],
-                $converted[$key]
-            );
-            $comparisons[$key] = $significance + [
-                'improvement' => $this->calculateImprovement(
-                    $rates[Test::VARIANT_CONTROL],
-                    $rates[$key],
-                    $visitors[$key],
-                ),
-                'active' => in_array($key, $activeVariants, true),
-            ];
-        }
-        $adjusted = Statistics::holmAdjusted(array_map(
-            fn(array $comparison) => $comparison['pValue'],
-            array_intersect_key($comparisons, array_flip($activeVariants))
-        ));
+        $comparisons = $this->compareWithOriginal($test, $visitors, $converted, $judgedRevenue, $activeVariants);
+        $adjusted = self::adjustedPValues($comparisons, $activeVariants);
         // A switched-off variant's confidence, for display: corrected across every variant (it can't win)
         $adjustedAll = Statistics::holmAdjusted(
             array_map(fn(array $comparison) => $comparison['pValue'], $comparisons)
@@ -557,22 +538,22 @@ class StatsService extends Component
                 ? ($adjustedAll[$key] ?? 1.0) <= $alpha
                 : $comparisons[$key]['significant'])
         ));
-        $winner = null;
-        foreach ($activeVariants as $key) {
-            $c = $comparisons[$key];
-            $beatsWinner = $winner === null || $metric[$key] > $metric[$winner];
-            if ($c['significant'] && $c['better'] && $beatsWinner) {
-                $winner = $key;
-            }
-        }
-        if ($winner === null && $activeVariants !== []) {
-            $allWorse = true;
-            foreach ($activeVariants as $key) {
-                $allWorse = $allWorse && $comparisons[$key]['significant'] && !$comparisons[$key]['better']
-                    && $metric[$key] < $metric[Test::VARIANT_CONTROL];
-            }
-            $winner = $allWorse ? Test::VARIANT_CONTROL : null;
-        }
+        $winner = self::pickWinner(array_values(array_filter(
+            $activeVariants,
+            fn(string $key) => $comparisons[$key]['significant']
+        )), $activeVariants, $metric);
+        $srm = $this->checkSampleRatio($test, $activeVisitors, $missed);
+        // Some of a version's visitors may never have been counted: then a winner has to be one with them, too
+        $complete = $this->withNeverCounted($test, $activeVisitors, $missed);
+        $isSplitOff = $srm['detected'] ?? false;
+        $lacksVisitors = $complete !== null && ($isSplitOff || ($winner !== null && $winner !== $this->winnerAmong(
+            $test,
+            array_replace($visitors, $complete['visitors']),
+            $converted,
+            $judgeOnRevenue ? $revenue ?? [] : null,
+            $activeVariants,
+            $alpha,
+        ))) ? $complete['version'] : null;
 
         // A variant that was called the winner and has faded too far since: told, as people had its email (R20-W3)
         $pastWinner = null;
@@ -723,7 +704,11 @@ class StatsService extends Component
             'progressPercent' => $sampleSizeNeeded > 0
                 ? (int) min($waitingForBaseline ? 99 : 100, floor(min($activeVisitors) / $sampleSizeNeeded * 100))
                 : 0,
-            'srm' => $this->checkSampleRatio($test, $activeVisitors),
+            'srm' => $srm,
+            // The version some of whose visitors were never counted, if that matters (withNeverCounted())
+            'lacksVisitors' => $lacksVisitors,
+            // Of each version's visitors, those who were missed at first (TrackingService::recordMissedVisitor())
+            'missedVisitors' => $missed,
             // 'rate' or 'revenue': what the verdict is about
             'judgedOn' => $judgeOnRevenue ? Goal::JUDGE_REVENUE : Goal::JUDGE_RATE,
             // Money, for tests with a Purchases goal (null otherwise)
@@ -735,11 +720,129 @@ class StatsService extends Component
         // Why the result shouldn't be acted on as it is, if there's a reason
         $stats['doubt'] = $this->findDoubt($test, $stats, $activeVisitors);
 
-        $stats['guardrail'] = $this->evaluateGuardrail($test, $totals, $visitors);
+        $stats['guardrail'] = $this->evaluateGuardrail($test, $totals, $visitors, $complete['visitors'] ?? null);
 
         $stats['timeEstimate'] = $this->estimateTime($test, $stats, $activeVisitors);
 
         return $stats;
+    }
+
+    /**
+     * What a test is judged on, per version
+     *
+     * @param array<string, float> $rates
+     * @param array<string, mixed>|null $revenue As buildRevenue() has it, if it's judged on that
+     * @return array<string, float>
+     */
+    private static function metricOf(array $rates, ?array $revenue): array
+    {
+        return $revenue === null ? $rates : array_map(fn(array $v) => $v['revenuePerVisitor'], $revenue['versions']);
+    }
+
+    /**
+     * Each variant against the original
+     *
+     * @param array<string, int> $visitors
+     * @param array<string, int> $converted
+     * @param array<string, mixed>|null $revenue As buildRevenue() has it, if the test is judged on that
+     * @param string[] $activeVariants
+     * @return array<string, array<string, mixed>>
+     */
+    private function compareWithOriginal(
+        Test $test,
+        array $visitors,
+        array $converted,
+        ?array $revenue,
+        array $activeVariants,
+    ): array {
+        $control = Test::VARIANT_CONTROL;
+        $rate = fn(string $key): float => $visitors[$key] > 0 ? $converted[$key] / $visitors[$key] : 0.0;
+        $comparisons = [];
+        foreach ($test->getVariantKeys() as $key) {
+            $byRevenue = $revenue['comparisons'][$key] ?? null;
+            $comparisons[$key] = ($byRevenue !== null ? [
+                'confidence' => round(1 - $byRevenue['pValue'], 4),
+                'chiSquared' => 0.0,
+                'pValue' => $byRevenue['pValue'],
+                'improvement' => $byRevenue['lift'],
+            ] : $this->calculateSignificance(
+                $visitors[$control],
+                $converted[$control],
+                $visitors[$key],
+                $converted[$key]
+            ) + [
+                'improvement' => $this->calculateImprovement($rate($control), $rate($key), $visitors[$key]),
+            ]) + ['active' => in_array($key, $activeVariants, true)];
+        }
+
+        return $comparisons;
+    }
+
+    /**
+     * The p-values of the variants still in the test, corrected for how many there are
+     *
+     * @param array<string, array<string, mixed>> $comparisons
+     * @param string[] $activeVariants
+     * @return array<string, float>
+     */
+    private static function adjustedPValues(array $comparisons, array $activeVariants): array
+    {
+        return Statistics::holmAdjusted(array_map(
+            fn(array $comparison) => $comparison['pValue'],
+            array_intersect_key($comparisons, array_flip($activeVariants))
+        ));
+    }
+
+    /**
+     * The best of the variants that clearly beat the original, or the original if it clearly beats them all
+     *
+     * @param string[] $differing Those that clearly differ from it
+     * @param string[] $variants All that are still in the test
+     * @param array<string, float> $metric
+     */
+    private static function pickWinner(array $differing, array $variants, array $metric): ?string
+    {
+        $original = $metric[Test::VARIANT_CONTROL];
+        $winner = null;
+        foreach ($differing as $key) {
+            if ($metric[$key] > $original && ($winner === null || $metric[$key] > $metric[$winner])) {
+                $winner = $key;
+            }
+        }
+        $worse = array_filter($differing, fn(string $key) => $metric[$key] < $original);
+
+        return $winner ?? ($variants !== [] && count($worse) === count($variants) ? Test::VARIANT_CONTROL : null);
+    }
+
+    /**
+     * The winner if a test had these visitors, at the threshold itself
+     *
+     * @param array<string, int> $visitors
+     * @param array<string, int> $converted
+     * @param array{currency?: ?string, revenue?: array<string, float[]>, orders?: array<string, int[]>}|null $revenue
+     *     Null unless it's judged on that
+     * @param string[] $activeVariants
+     */
+    private function winnerAmong(
+        Test $test,
+        array $visitors,
+        array $converted,
+        ?array $revenue,
+        array $activeVariants,
+        float $alpha,
+    ): ?string {
+        $revenueStats = $revenue === null ? null : $this->buildRevenue($test, $visitors, $revenue, $activeVariants);
+        $rates = [];
+        foreach ($visitors as $version => $count) {
+            $rates[$version] = $count > 0 ? $converted[$version] / $count : 0.0;
+        }
+        $comparisons = $this->compareWithOriginal($test, $visitors, $converted, $revenueStats, $activeVariants);
+        $differing = array_filter(
+            self::adjustedPValues($comparisons, $activeVariants),
+            fn(float $pValue) => $pValue <= $alpha
+        );
+
+        return self::pickWinner(array_keys($differing), $activeVariants, self::metricOf($rates, $revenueStats));
     }
 
     /**
@@ -1107,6 +1210,14 @@ class StatsService extends Component
             }
         }
 
+        $version = $stats['lacksVisitors'];
+        if ($version !== null) {
+            return ['reason' => 'missingVisitors', 'text' => $name($version) . ' is missing visitors: '
+                . number_format($stats['missedVisitors'][$version]) . ' of its '
+                . number_format($activeVisitors[$version]) . ' were only counted when they came back or reached a '
+                . "goal, as their browser's report of the first page didn't arrive. Those who did neither were never "
+                . 'counted, so its results look better than they are.'];
+        }
         $srm = $stats['srm'];
         if ($srm['detected'] ?? false) {
             $list = fn(array $shares) => implode(', ', array_map(
@@ -1388,13 +1499,22 @@ class StatsService extends Component
      * - the drop is significant on a sequential test that stays valid when
      *   checked continuously (mSPRT) at the chosen confidence (corrected for
      *   the number of variants watched)
+     * - all that's so with the visitors who were never counted, too: without
+     *   the original's, every variant would seem to do worse
+     *
+     * @param array<string, int>|null $complete The visitors with those, if there are any (withNeverCounted())
      */
-    private function evaluateGuardrail(Test $test, array $totals, array $visitors): array
+    private function evaluateGuardrail(Test $test, array $totals, array $visitors, ?array $complete = null): array
     {
         $variants = array_values(array_diff($test->getActiveVersionKeys(), [Test::VARIANT_CONTROL]));
+        $watched = max(1, count($variants));
         $byVariant = [];
         foreach ($variants as $key) {
-            $byVariant[$key] = $this->evaluateGuardrailFor($test, $totals, $visitors, $key, max(1, count($variants)));
+            $byVariant[$key] = $this->evaluateGuardrailFor($test, $totals, $visitors, $key, $watched);
+            if ($complete !== null && $byVariant[$key]['shouldTrigger']) {
+                $all = $this->evaluateGuardrailFor($test, $totals, array_replace($visitors, $complete), $key, $watched);
+                $byVariant[$key]['shouldTrigger'] = $all['shouldTrigger'];
+            }
         }
 
         $triggered = array_keys(array_filter($byVariant, fn(array $result) => $result['shouldTrigger']));
@@ -1571,37 +1691,102 @@ class StatsService extends Component
      * The split changed during the test: visitors from before came by the old one, so only those of the days after it
      * are compared (the whole test looked wrong for good, R21-S1).
      *
+     * Without the visitors who were missed when they came. They're known only as they came back or reached a goal:
+     * with them, a version whose browsers don't report seems to have nearly all of its visitors, and to convert better
+     * (R57-O3-1: of 180 that the variant missed, 126 were found at the goal. 302 visitors against 360 looks like
+     * chance, and it was named the winner).
+     *
      * @param array<string, int> $visitors Versions still taking new visitors
+     * @param array<string, int> $missed How many of them were missed
      */
-    private function checkSampleRatio(Test $test, array $visitors): ?array
+    private function checkSampleRatio(Test $test, array $visitors, array $missed): ?array
     {
-        $result = $this->compareSplit($test, $visitors);
-        if (!($result['detected'] ?? false)) {
-            return $result;
-        }
+        $result = $this->compareSplit($test, $visitors, $missed);
+        $since = ($result['detected'] ?? false) ? $this->countsOfThisSplit($test, array_keys($visitors)) : null;
+
+        return $since === null ? $result : $this->compareSplit($test, ...$since);
+    }
+
+    /**
+     * The visitors of the days after the split was last changed, and how many of them were missed when they came
+     *
+     * @param string[] $versions
+     * @return array{array<string, int>, array<string, int>}|null Null if it never was
+     */
+    private function countsOfThisSplit(Test $test, array $versions): ?array
+    {
         $changedAt = ABTestCraft::getInstance()->activity->splitChangedAt($test);
         if ($changedAt === null) {
-            return $result;
+            return null;
         }
-        $since = (new Query())
-            ->select(['variant', 'visitors' => 'SUM([[visitors]])'])
+        $since = [];
+        $rows = (new Query())
+            ->select(['variant', 'goalType', 'visitors' => 'SUM([[visitors]])'])
             ->from('{{%abtestcraft_daily_stats}}')
-            ->where(['testId' => $test->id, 'goalType' => null])
+            ->where(['testId' => $test->id])
+            ->andWhere(['or', ['goalType' => null], ['goalType' => TrackingService::MISSED]])
             ->andWhere(['>', 'date', SiteTime::at($changedAt)->format('Y-m-d')])
-            ->groupBy(['variant'])
-            ->pairs();
+            ->groupBy(['variant', 'goalType'])
+            ->all();
+        foreach ($rows as $row) {
+            $since[$row['goalType'] ?? ''][$row['variant']] = (int) $row['visitors'];
+        }
+        $none = array_fill_keys($versions, 0);
+        $of = fn(string $kind): array => array_replace($none, array_intersect_key($since[$kind] ?? [], $none));
 
-        return $this->compareSplit($test, array_map(
-            fn(string $version) => (int) ($since[$version] ?? 0),
-            array_combine(array_keys($visitors), array_keys($visitors))
-        ));
+        return [$of(''), $of(TrackingService::MISSED)];
+    }
+
+    /**
+     * The visitors with those who were never counted, if the browsers of one version don't report as the others' do:
+     * most of those who were missed when they came are its, more than chance explains. (A blocker stops the reports of
+     * each version.) Who came once and reached no goal is never found. By the split, a version should have as many as
+     * the one with the most.
+     *
+     * The split check alone isn't enough for that. It lets a version have 50 fewer than another's 400, as that can be
+     * chance. But if all of those are people who didn't convert, they can be why it wins.
+     *
+     * @param array<string, int> $visitors Versions still taking new visitors
+     * @param array<string, int> $missed How many of them were missed
+     * @return array{version: string, visitors: array<string, int>}|null
+     */
+    private function withNeverCounted(Test $test, array $visitors, array $missed): ?array
+    {
+        if (array_sum($missed) === 0) {
+            return null;
+        }
+        [$counted, $missed] = $this->countsOfThisSplit($test, array_keys($visitors))
+            ?? [$visitors, array_intersect_key($missed, $visitors)];
+        $shares = array_intersect_key($test->getTrafficShares(), $visitors);
+        if ((Statistics::goodnessOfFitPValue($missed, $shares) ?? 1.0) >= self::MISSED_P_VALUE) {
+            return null;
+        }
+        [$version, $most, $mostMissed] = ['', 0.0, 0.0];
+        foreach ($shares as $key => $share) {
+            $most = max($most, $counted[$key] / max(1, $share));
+            if ($missed[$key] / max(1, $share) > $mostMissed) {
+                [$version, $mostMissed] = [$key, $missed[$key] / max(1, $share)];
+            }
+        }
+        foreach ($shares as $key => $share) {
+            if ($missed[$key] > 0) {
+                $visitors[$key] += max(0, (int) round($most * $share) - $counted[$key]);
+            }
+        }
+
+        return ['version' => $version, 'visitors' => $visitors];
     }
 
     /**
      * @param array<string, int> $visitors
+     * @param array<string, int> $missed How many of them aren't compared
      */
-    private function compareSplit(Test $test, array $visitors): ?array
+    private function compareSplit(Test $test, array $visitors, array $missed): ?array
     {
+        $inTest = array_sum($visitors);
+        foreach ($visitors as $version => $count) {
+            $visitors[$version] = max(0, $count - ($missed[$version] ?? 0));
+        }
         $total = array_sum($visitors);
         $shares = array_intersect_key($test->getTrafficShares(), $visitors);
         $pValue = Statistics::goodnessOfFitPValue($visitors, $shares);
@@ -1619,7 +1804,7 @@ class StatsService extends Component
         $first = $test->getVariantKeys()[0] ?? Variant::KEY_FIRST;
 
         return [
-            'detected' => $total >= self::SRM_MIN_VISITORS && $pValue < self::SRM_P_VALUE,
+            'detected' => $inTest >= self::SRM_MIN_VISITORS && $pValue < self::SRM_P_VALUE,
             'pValue' => $pValue,
             'expected' => $expected,
             'actual' => $actual,

@@ -487,7 +487,7 @@ class PageVisitServiceIntegrationTest extends Unit
     /**
      * The page script's request needs the visitor's tests twice: for the goals reached, and for those that count on any
      * page. Everywhere else they're read each time, as a request may change them in between. Their cookies only cost
-     * another look if one isn't from these.
+     * another look if their browser made one that isn't from these: not for a test that's paused, say (R57-C2-T1).
      */
     public function testThePageScriptsRequestReadsTheVisitorsTestsOnce(): void
     {
@@ -526,11 +526,12 @@ class PageVisitServiceIntegrationTest extends Unit
             $request->setIsConsoleRequest(false);
             $request->cookieValidationKey = 'abtestcraft-test-cookie-key';
             $_COOKIE[$cookie] = $value;
+            $_COOKIE['_abtestcraft_1_paused'] = 'variant.0a1b2c3d4e5f';
             $this->assertSame(['visitors' => 2, 'tests' => 2, 'goals' => 2], $reads());
             Craft::$app->controller = new TrackController('track', ABTestCraft::getInstance());
             $this->assertSame(['visitors' => 1, 'tests' => 1, 'goals' => 1], $reads());
         } finally {
-            unset($_COOKIE[$cookie]);
+            unset($_COOKIE[$cookie], $_COOKIE['_abtestcraft_1_paused']);
             $request->setIsConsoleRequest($console);
             $request->cookieValidationKey = $cookieKey;
             Craft::$app->controller = $controller;

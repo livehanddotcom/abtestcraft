@@ -33,6 +33,9 @@ class TrackingService extends Component
     /** Visitor goal slot for a visitor's first conversion of any goal type */
     public const ANY_GOAL = '*';
 
+    /** In a daily stats row, where others have a goal's type: its visitors were missed (recordMissedVisitor()) */
+    public const MISSED = 'missed';
+
     private const COUNTER_COLUMNS = ['impressions', 'conversions', 'visitors', 'convertedVisitors'];
 
     /**
@@ -73,6 +76,23 @@ class TrackingService extends Component
         }
 
         return true;
+    }
+
+    /**
+     * A visitor who has just been counted was missed when they came: their browser put them in the test, and its report
+     * of that didn't get here. They're known only as they came back or reached a goal. Others who were missed did
+     * neither, and nobody knows of them (StatsService::withNeverCounted()).
+     */
+    public function recordMissedVisitor(Test $test, string $variant): void
+    {
+        try {
+            $this->incrementDailyStat((int) $test->id, $variant, self::MISSED, 'visitors');
+        } catch (\Throwable $e) {
+            Craft::error(
+                "Failed to note a missed visitor for test '{$test->handle}': " . $e->getMessage(),
+                __METHOD__
+            );
+        }
     }
 
     /**
