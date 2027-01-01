@@ -23,7 +23,8 @@ class AskingCodeTest extends TestCase
             '$_SERVER["REDIRECT_HTTP_AUTHORIZATION"]' => ['header authorization'],
             'apache_getenv("OFFICE")' => ['server OFFICE'],
             '$_SERVER["REMOTE_ADDR"]' => ['ip'],
-            '$_SERVER["GEOIP_ADDR"] ?? getenv("REMOTE_HOST")' => ['ip'],
+            '$_SERVER["GEOIP_ADDR"]' => ['ip'],
+            '$_SERVER["REMOTE_ADDR"] ?? getenv("REMOTE_HOST")' => ['ip'],
             '$_SERVER[$name]' => ['server *'],
             '$_SERVER["HTTP_$name"]' => ['server *'],
             'foreach ($_SERVER as $name => $value)' => ['server *'],
@@ -97,14 +98,14 @@ class AskingCodeTest extends TestCase
         }
     }
 
-    /** Craft and Yii are listened to; a list of what a plugin can connect to loads code no page view runs */
+    /** Craft and Yii are listened to, and a plugin's controllers are for other requests than a page view */
     public function testPackagesThatCantAskForAPage(): void
     {
         foreach ([
             'craftcms/cms/src/web/View.php', 'composer/autoload_static.php', 'symfony/yaml/Yaml.php',
             'solspace/craft-freeform/packages/plugin/src/Bundles/Form/Limiting/FormLimiting.php',
             'putyourlightson/craft-blitz/src/services/CacheRequestService.php',
-            'some/plugin/src/controllers/PageController.php', 'some/plugin/src/Integrations/CRM/HubSpot.php',
+            'some/plugin/src/controllers/PageController.php', 'some/plugin/src/Queue/jobs/Sync.php',
         ] as $path) {
             $this->assertFalse(AskingCode::canAskForAPage($path), $path);
         }
@@ -112,6 +113,9 @@ class AskingCodeTest extends TestCase
             'craftcms/commerce/src/services/Carts.php', 'mobiledetect/mobiledetectlib/src/MobileDetect.php',
             'symfony/http-foundation/Request.php', 'some/plugin/src/Integrations.php', 'verbb/hyper/src/Hyper.php',
             'putyourlightson/craft-sprig-core/src/services/RequestsService.php',
+            // (What finds out where a visitor is, or which ways to pay there are for them: R58-C3-4)
+            'some/plugin/src/Integrations/geo/IpApi.php', 'some/plugin/src/gateways/Gateway.php',
+            'some/plugin/src/logs/Visit.php', 'some/plugin/src/webhooks/Geo.php',
         ] as $path) {
             $this->assertTrue(AskingCode::canAskForAPage($path), $path);
         }

@@ -27,8 +27,7 @@ final class AskingCode
         . '|verbb/(?:formie|base))/~';
 
     /** A package's folders with what other requests are for: page views load some of it to know what there is */
-    private const FOR_OTHERS = '~/(?:controllers?|console|jobs?|queue|migrations|integrations?|gateways?|webhooks?'
-        . '|logs?)/~i';
+    private const FOR_OTHERS = '~/(?:controllers?|console|jobs?|queue|migrations)/~i';
 
     /**
      * Packages that look at parameters, but choose nothing by what ads add (Questions::AD): they take one whose name
@@ -39,12 +38,13 @@ final class AskingCode
         . '|nystudio107/craft-seomatic|rynpsc/craft-phone-number|vaersaagod/geomate|verbb/(?:hyper|knock-knock))/~';
 
     /**
-     * Packages that ask Craft for the visitor's IP address, but for no page: they note it in a cart or a list, send it
-     * along with a form, or let people in by it (Knock Knock, which tells every cache to keep away then). Of the 217
-     * we looked at, these have it in a file that a page can use (January 2027).
+     * Packages that ask Craft for the visitor's IP address, but for no page: they note it in a cart, a list or a log,
+     * send it along with a form, or let people in by it (Knock Knock, which tells every cache to keep away then). Of
+     * the 217 we looked at, these have it in a file that a page can use (January 2027).
      */
-    private const NOT_ABOUT_IP = '~^(?:craftcms/commerce(?:-[\w-]+)?|hybridinteractive/craft-contact-form-extensions'
-        . '|matt-west/craft-recaptcha|verbb/(?:abandoned-cart|gift-voucher|knock-knock|wishlist))/~';
+    private const NOT_ABOUT_IP = '~^(?:craftcms/commerce(?:-[\w-]+)?|diginov/craft-sentry-logger'
+        . '|hybridinteractive/craft-contact-form-extensions|matt-west/craft-recaptcha'
+        . '|verbb/(?:abandoned-cart|gift-voucher|knock-knock|wishlist))/~';
 
     /** ... and others that let people in by it, but only while this setting of theirs says so */
     private const GATES = [
@@ -236,12 +236,15 @@ final class AskingCode
     {
         $files = [];
         foreach (self::packageFiles($usedFiles) as $path => $file) {
-            $files[substr(md5($path, true), 0, self::HASH_BYTES)] = [$path, $file];
+            // (Composer's list says the same as before if only a package's code is another: with a patch, or when its
+            // folder is copied again)
+            $is = md5($path . ' ' . Sources::stateOf($file), true);
+            $files[substr($is, 0, self::HASH_BYTES)] = [$path, $file];
         }
         $cache = Craft::$app->getCache();
-        // (By what's in Composer's list: some tools that build servers give every file the same time)
+        // (What's known of the packages before an update isn't needed any more)
         $installed = Craft::$app->getPath()->getVendorPath() . '/composer/installed.php';
-        $key = self::CACHE_KEY . md5(ABTestCraft::getInstance()->getVersion() . (string) @md5_file($installed));
+        $key = self::CACHE_KEY . md5(ABTestCraft::getInstance()->getVersion() . Sources::stateOf($installed));
         $known = $cache->get($key);
         ['files' => $searched, 'asked' => $asked] = is_array($known) ? $known : ['files' => '', 'asked' => []];
         $new = array_diff_key($files, array_flip(str_split($searched, self::HASH_BYTES)));

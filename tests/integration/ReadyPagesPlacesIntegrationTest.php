@@ -225,6 +225,7 @@ final class ReadyPagesPlacesIntegrationTest extends Unit
             'the contact form\'s captcha' => ['hybridinteractive/craft-contact-form-extensions', 'getUserIP()'],
             'another captcha' => ['matt-west/craft-recaptcha', 'userIP'],
             'a wishlist' => ['verbb/wishlist', 'userIP'],
+            'the errors that a log sends' => ['diginov/craft-sentry-logger', 'getUserIP()'],
             'Knock Knock' => ['verbb/knock-knock', 'getRemoteIP()'],
             'Patrol, in maintenance mode' => ['verbb/patrol', 'getRemoteIP()', 'maintenanceModeEnabled'],
             'Sherlock, for some only' => ['putyourlightson/craft-sherlock', 'getUserIP()', 'restrictFrontEndIpAddresses'],
@@ -232,31 +233,49 @@ final class ReadyPagesPlacesIntegrationTest extends Unit
     }
 
     /**
-     * What a package's file asks is looked up once, until Composer's list of packages is another. By what's in that
-     * list: where a server's files all have the same time, an update doesn't show in it.
+     * What a package's file asks is looked up once, until the file is another. Composer's list of packages can still say
+     * the same then: with a patch, or when a plugin of the site's own is copied into place again (R58-C3-1).
+     *
+     * @dataProvider updates
      */
-    public function testAPackageThatAsksSinceItsUpdate(): void
+    public function testAPackageThatAsksSinceItsUpdate(string $version, ?int $time): void
     {
         [$vendor, $paths] = [Craft::$app->getVendorPath(), Craft::$app->getPath()];
         $folder = self::PACKAGE . '/updated';
         $file = "$folder/someone/geo/src/Geo.php";
-        $asks = static function (string $version, string $code) use ($folder, $file): array {
-            FileHelper::writeToFile($file, "<?php $code");
+        $asks = static function (string $version, string $code) use ($folder, $file, $time): array {
             $list = "$folder/composer/installed.php";
-            FileHelper::writeToFile($list, "<?php return ['someone/geo' => '$version'];");
-            touch($list, 315532801);
-            clearstatcache();
+            $says = "<?php return ['someone/geo' => '$version'];";
+            foreach ([$file => "<?php $code", $list => $says] as $path => $text) {
+                // (Composer leaves its list alone if it says the same)
+                if (!is_file($path) || file_get_contents($path) !== $text) {
+                    FileHelper::writeToFile($path, $text);
+                    touch($path, $time);
+                }
+            }
 
             return AskingCode::inPackages([realpath($file)]);
         };
         try {
             self::havePackagesIn($folder);
             $this->assertSame([], $asks('1.0.0', '$country = "France";'));
-            $this->assertSame(['header cf-ipcountry'], $asks('1.1.0', '$country = $_SERVER["HTTP_CF_IPCOUNTRY"];'));
+            $this->assertSame(['header cf-ipcountry'], $asks($version, '$country = $_SERVER["HTTP_CF_IPCOUNTRY"];'));
         } finally {
             Craft::$app->setVendorPath($vendor);
             Craft::$app->set('path', $paths);
         }
+    }
+
+    /** @return array<string, array{string, int|null}> What Composer's list says then, and the time that all files have */
+    public static function updates(): array
+    {
+        return [
+            'another version' => ['1.1.0', null],
+            'the same version' => ['1.0.0', null],
+            // (Some tools that build servers give every file the same)
+            'another version, and the same time' => ['1.1.0', 315532801],
+            'the same version, and the same time' => ['1.0.0', 315532801],
+        ];
     }
 
     private static function havePackagesIn(string $folder): void

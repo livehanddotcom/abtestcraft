@@ -166,13 +166,15 @@ final class Sources
     {
         clearstatcache();
 
-        return md5(implode("\n", array_map(static function (string $file): string {
-            $time = @filemtime($file);
+        return md5(implode("\n", array_map(static fn(string $file) => self::stateOf($file), $files)));
+    }
 
-            return $time !== false && $time < self::FIRST_TIME
-                ? self::contentOf($file)
-                : $time . ' ' . @filesize($file);
-        }, $files)));
+    /** What tells whether a file is another than before: its time and size, or what's in it if its time says nothing */
+    public static function stateOf(string $file): string
+    {
+        $time = @filemtime($file);
+
+        return $time !== false && $time < self::FIRST_TIME ? self::contentOf($file) : $time . ' ' . @filesize($file);
     }
 
     /** @param string[] $files */
