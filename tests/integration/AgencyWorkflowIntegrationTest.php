@@ -1158,7 +1158,7 @@ class AgencyWorkflowIntegrationTest extends Unit
     {
         return [
             'split' => [[6000, 600, 4000, 520], null, "Visitors aren't split as the test is set to: the split is Original 60%, Variant 40%"],
-            'visitors nobody counted' => [[6000, 600, 5880, 660, 80], null, 'The variant is missing visitors: 80 of its 5,880 were only counted when they came back or reached a goal'],
+            'visitors nobody counted' => [[6000, 600, 5880, 660, 80], null, 'The variant may be missing visitors: 80 of its 5,880 were only counted when they came back or reached a goal'],
             'no conversions' => [[3000, 300, 3000, 0], null, 'The variant has no form submissions, though about 300 were expected'],
         ];
     }

@@ -1,7 +1,7 @@
 {# The short views need the reason to check a result even before the planned sample. #}
 {% macro resultWarning(stats) %}
     {%- if stats.lacksVisitors ?? null -%}
-        Some visitors weren't counted. Check the results before acting.
+        Some visitors may be missing. Check the results before acting.
     {%- elseif stats.srm.detected ?? false -%}
         Visitors aren't split as configured. Check the results before acting.
     {%- elseif (stats.doubt.reason ?? null) == 'missingGoal' -%}

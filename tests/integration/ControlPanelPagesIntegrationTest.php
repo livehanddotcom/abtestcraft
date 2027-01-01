@@ -564,7 +564,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         // R57-O3-1: the variant has others, who were never counted
         $this->addMissedVisitors($test, 500);
         $html = (string) preg_replace('/\s+/', ' ', html_entity_decode($this->results($test), ENT_QUOTES));
-        $this->assertStringContainsString("Some visitors weren't counted. 500 of the 2,000 visitors of the variant were only", strip_tags($html));
+        $this->assertStringContainsString("Some visitors may be missing. 500 of the 2,000 visitors of the variant were only", strip_tags($html));
         $this->assertStringNotContainsString('% of visitors are seeing the variant', $html);
         $this->assertStringContainsString('known of later: Original 0 / Variant 500', ABTestCraft::getInstance()->diagnostics->build($test));
     }
@@ -578,7 +578,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         $cases = [
             'split' => [[24000, 2400, 16000, 1920], "Visitors aren't split as the test is set to: the split is Original 60%, Variant 40%, but it should be Original 50%, Variant 50%."],
             'none' => [[16000, 1600, 16000, 0], "The variant has no form submissions, though about 1,600 were expected at the other versions' rate."],
-            'uncounted' => [[16000, 1600, 15600, 1716], "The variant is missing visitors: 1,000 of its 15,600 were only counted when they came back or reached a goal, as their browser's report of the first page didn't arrive.", 1000],
+            'uncounted' => [[16000, 1600, 15600, 1716], "The variant may be missing visitors: 1,000 of its 15,600 were only counted when they came back or reached a goal, as their browser's report of the first page didn't arrive.", 1000],
         ];
         foreach ($cases as $case => $of) {
             [$numbers, $why, $missed] = $of + [2 => 0];
@@ -613,7 +613,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         foreach ([
             'split' => [[600, 60, 400, 40], "Visitors aren't split as configured."],
             'missing' => [[500, 50, 500, 0], 'One version has no conversions for a goal.'],
-            'uncounted' => [[600, 60, 500, 60], "Some visitors weren't counted.", 100],
+            'uncounted' => [[600, 60, 500, 60], 'Some visitors may be missing.', 100],
         ] as $case => $of) {
             [$numbers, $warning, $missed] = $of + [2 => 0];
             $name = "000 Early {$case} " . StringHelper::randomString(4);

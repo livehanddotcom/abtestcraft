@@ -1193,7 +1193,7 @@
         <div class="abtc-note is-alert" role="alert">
             <span class="status red" aria-hidden="true"></span>
             <div>
-                <p style="margin: 0 0 6px;"><strong>Some visitors weren't counted.</strong> {{ stats.missedVisitors[lacking]|number_format }} of the {{ stats.visitors[lacking]|number_format }} visitors {{ labels[lacking] in ['Original', 'Variant'] ? 'of the ' ~ labels[lacking]|lower : 'of ' ~ labels[lacking] }} were only counted when they came back or reached a goal, because their browser's report of the first page didn't arrive. Those who did neither were never counted, so its results look better than they are.</p>
+                <p style="margin: 0 0 6px;"><strong>Some visitors may be missing.</strong> {{ stats.missedVisitors[lacking]|number_format }} of the {{ stats.visitors[lacking]|number_format }} visitors {{ labels[lacking] in ['Original', 'Variant'] ? 'of the ' ~ labels[lacking]|lower : 'of ' ~ labels[lacking] }} were only counted when they came back or reached a goal, because their browser's report of the first page didn't arrive. Any who did neither were never counted, so its results can look better than they are.</p>
                 <p style="margin: 0;">Something may block these reports on that version's page, such as a Content Security Policy or a firewall. Once they arrive again, this matters less with every new visitor. To have a result sooner, start a new test.</p>
             </div>
         </div>

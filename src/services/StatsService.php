@@ -1212,11 +1212,11 @@ class StatsService extends Component
 
         $version = $stats['lacksVisitors'];
         if ($version !== null) {
-            return ['reason' => 'missingVisitors', 'text' => $name($version) . ' is missing visitors: '
+            return ['reason' => 'missingVisitors', 'text' => $name($version) . ' may be missing visitors: '
                 . number_format($stats['missedVisitors'][$version]) . ' of its '
                 . number_format($activeVisitors[$version]) . ' were only counted when they came back or reached a '
-                . "goal, as their browser's report of the first page didn't arrive. Those who did neither were never "
-                . 'counted, so its results look better than they are.'];
+                . "goal, as their browser's report of the first page didn't arrive. Any who did neither were never "
+                . 'counted, so its results can look better than they are.'];
         }
         $srm = $stats['srm'];
         if ($srm['detected'] ?? false) {
