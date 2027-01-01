@@ -1219,21 +1219,26 @@ class AgencyWorkflowIntegrationTest extends Unit
     public function testAChangedSplitIsComparedFromTheDayAfter(): void
     {
         $test = $this->createTest(['whenWinnerFound' => Test::WINNER_SERVE]);
+        $today = ['testId' => $test->id, 'date' => (new DateTime())->format('Y-m-d')];
+        $on = fn(string $day) => Db::update('{{%abtestcraft_daily_stats}}', ['date' => (new DateTime($day))->format('Y-m-d')], $today);
         $this->addStats($test, 9000, 900, 1000, 130);
-        Db::update('{{%abtestcraft_daily_stats}}', ['date' => (new DateTime('-8 days'))->format('Y-m-d')], ['testId' => $test->id]);
+        $on('-8 days');
+        $this->addStats($test, 2000, 200, 1000, 130);
+        $on('-5 days');
         $this->addStats($test, 3000, 300, 3000, 390);
-        // (R57-O3-1: and of the day before, visitors who were missed when they came)
+        // (R57-O3-1: and of the days before, visitors who were missed when they came)
         $missed = fn(int $visitors, string $day) => Db::insert('{{%abtestcraft_daily_stats}}', [
             'testId' => $test->id, 'date' => (new DateTime($day))->format('Y-m-d'), 'variant' => 'variant',
             'goalType' => TrackingService::MISSED, 'visitors' => $visitors,
         ]);
         $missed(70, '-8 days');
+        $missed(70, '-5 days');
         $stats = fn() => ABTestCraft::getInstance()->stats->getSummaryStats($test);
         $this->assertSame('missingVisitors', $stats()['doubt']['reason'] ?? null, 'As if it had been 50/50 all along');
 
         $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [['label' => 'Traffic split', 'from' => '10%', 'to' => '50%']]]);
         Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-5 days'))], ['id' => $item->id]);
-        $this->assertFalse($stats()['srm']['detected']);
+        $this->assertFalse($stats()['srm']['detected'], 'The day itself had both splits');
         $this->assertNull($stats()['doubt']);
 
         $missed(300, '-1 day');

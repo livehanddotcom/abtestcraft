@@ -514,6 +514,7 @@ class StatsService extends Component
             $judged = $this->judge($test, $now, $alpha, $question, $storedLooks);
             $called = $judged['called'];
             $past = $judged['past'];
+            $storedLooks = $judged['stored'];
             $levelNeeded = WinnerRule::level($alpha, $judged['isFirstLook'] || $hasOneLook);
         } elseif ($looks !== null && $now !== []) {
             $past = WinnerRule::judge($looks, $now, $alpha, '')['past'];
@@ -543,17 +544,22 @@ class StatsService extends Component
             fn(string $key) => $comparisons[$key]['significant']
         )), $activeVariants, $metric);
         $srm = $this->checkSampleRatio($test, $activeVisitors, $missed);
-        // Some of a version's visitors may never have been counted: then a winner has to be one with them, too
+        // Some of a version's visitors may never have been counted: then a winner has to be one with them, too, at each
+        // look by what was seen before. (Until this, that's what was seen of the test itself.)
         $complete = $this->withNeverCounted($test, $activeVisitors, $missed);
-        $isSplitOff = $srm['detected'] ?? false;
-        $lacksVisitors = $complete !== null && ($isSplitOff || ($winner !== null && $winner !== $this->winnerAmong(
+        $winnerWithAll = $complete === null || !$verdictReady ? null : $this->winnerAmong(
             $test,
             array_replace($visitors, $complete['visitors']),
             $converted,
             $judgeOnRevenue ? $revenue ?? [] : null,
             $activeVariants,
-            $alpha,
-        ))) ? $complete['version'] : null;
+            fn(array $withAll): array => $isJudgedOnce
+                ? array_filter($withAll, fn(array $look) => $look['p'] <= $alpha)
+                : $this->judge($test, $withAll, $alpha, "$question|all", $storedLooks, $looks)['called'],
+        );
+        $isSplitOff = $srm['detected'] ?? false;
+        $isOnlyWithout = $winner !== null && $winner !== $winnerWithAll;
+        $lacksVisitors = $complete !== null && ($isSplitOff || $isOnlyWithout) ? $complete['version'] : null;
 
         // A variant that was called the winner and has faded too far since: told, as people had its email (R20-W3)
         $pastWinner = null;
@@ -815,13 +821,15 @@ class StatsService extends Component
     }
 
     /**
-     * The winner if a test had these visitors, at the threshold itself
+     * The winner if a test had as many visitors as its split says (Statistics::pValueBySplit())
      *
      * @param array<string, int> $visitors
      * @param array<string, int> $converted
      * @param array{currency?: ?string, revenue?: array<string, float[]>, orders?: array<string, int[]>}|null $revenue
      *     Null unless it's judged on that
      * @param string[] $activeVariants
+     * @param callable(array<string, array{p: float, better: bool}>): array<string, mixed> $judge Gives those of the
+     *     variants that clearly differ from the original
      */
     private function winnerAmong(
         Test $test,
@@ -829,20 +837,26 @@ class StatsService extends Component
         array $converted,
         ?array $revenue,
         array $activeVariants,
-        float $alpha,
+        callable $judge,
     ): ?string {
         $revenueStats = $revenue === null ? null : $this->buildRevenue($test, $visitors, $revenue, $activeVariants);
-        $rates = [];
-        foreach ($visitors as $version => $count) {
-            $rates[$version] = $count > 0 ? $converted[$version] / $count : 0.0;
+        $rate = fn(string ...$of): float => array_sum(array_intersect_key($converted, array_flip($of)))
+            / max(1, array_sum(array_intersect_key($visitors, array_flip($of))));
+        $rates = $now = [];
+        foreach (array_keys($visitors) as $version) {
+            $rates[$version] = $rate($version);
         }
+        $metric = self::metricOf($rates, $revenueStats);
         $comparisons = $this->compareWithOriginal($test, $visitors, $converted, $revenueStats, $activeVariants);
-        $differing = array_filter(
-            self::adjustedPValues($comparisons, $activeVariants),
-            fn(float $pValue) => $pValue <= $alpha
-        );
+        foreach ($activeVariants as $key) {
+            $ofBoth = $rate(Test::VARIANT_CONTROL, $key);
+            $comparisons[$key]['pValue'] = Statistics::pValueBySplit($comparisons[$key]['pValue'], $ofBoth);
+        }
+        foreach (self::adjustedPValues($comparisons, $activeVariants) as $key => $pValue) {
+            $now[$key] = ['p' => $pValue, 'better' => $metric[$key] > $metric[Test::VARIANT_CONTROL]];
+        }
 
-        return self::pickWinner(array_keys($differing), $activeVariants, self::metricOf($rates, $revenueStats));
+        return self::pickWinner(array_keys($judge($now)), $activeVariants, $metric);
     }
 
     /**
@@ -852,17 +866,26 @@ class StatsService extends Component
      * @param string $question What the test is judged on
      * @param string $stored What was seen before, per question: going back to a goal it was judged on before isn't a
      *     new first look (R20-W4). '' when the test was never judged.
-     * @return array{called: array<string, array>, past: array<string, array>, isFirstLook: bool}
+     * @param array<string, mixed>|null $before What counts as seen before if this question is a new one
+     * @return array{called: array<string, array>, past: array<string, array>, isFirstLook: bool, stored: string}
+     *     `stored`: what's stored now
      */
-    private function judge(Test $test, array $now, float $alpha, string $question, string $stored): array
-    {
+    private function judge(
+        Test $test,
+        array $now,
+        float $alpha,
+        string $question,
+        string $stored,
+        ?array $before = null,
+    ): array {
         $state = ABTestCraft::getInstance()->state;
         $key = self::LOOKS_KEY . $test->id;
         $at = (new DateTime())->format(DATE_ATOM);
-        $result = WinnerRule::judge(self::readLooks($stored, $question), $now, $alpha, $at);
+        $looks = self::readLooks($stored, $question);
+        $result = WinnerRule::judge($looks ?? $before, $now, $alpha, $at);
 
         $isStored = $test->id && ($test->isRunning() || $test->status === Test::STATUS_PAUSED);
-        if ($result['isChanged'] && $isStored) {
+        if (($result['isChanged'] || $looks === null) && $isStored) {
             $all = json_decode($stored, true);
             $value = (string) json_encode([$question => $result['looks']] + (is_array($all) ? $all : []));
             // Not being able to write it down is no reason not to show the results
@@ -878,14 +901,15 @@ class StatsService extends Component
                 },
                 true,
             );
+            $stored = $isSaved ? $value : (string) $state->get($key);
             // Another request judged it a moment ago: that was the first look
-            $others = $isSaved ? null : self::readLooks((string) $state->get($key), $question);
+            $others = $isSaved ? null : self::readLooks($stored, $question);
             if ($others !== null) {
                 $result = WinnerRule::judge($others, $now, $alpha, $at);
             }
         }
 
-        return $result;
+        return $result + ['stored' => $stored];
     }
 
     /**
@@ -1512,8 +1536,9 @@ class StatsService extends Component
         foreach ($variants as $key) {
             $byVariant[$key] = $this->evaluateGuardrailFor($test, $totals, $visitors, $key, $watched);
             if ($complete !== null && $byVariant[$key]['shouldTrigger']) {
-                $all = $this->evaluateGuardrailFor($test, $totals, array_replace($visitors, $complete), $key, $watched);
-                $byVariant[$key]['shouldTrigger'] = $all['shouldTrigger'];
+                $all = array_replace($visitors, $complete);
+                $byVariant[$key]['shouldTrigger'] =
+                    $this->evaluateGuardrailFor($test, $totals, $all, $key, $watched, true)['shouldTrigger'];
             }
         }
 
@@ -1546,9 +1571,17 @@ class StatsService extends Component
 
     /**
      * The guardrail for one variant against the original
+     *
+     * @param bool $isBySplit Whether the visitors are as many as the split says (Statistics::pValueBySplit())
      */
-    private function evaluateGuardrailFor(Test $test, array $totals, array $visitors, string $key, int $watched): array
-    {
+    private function evaluateGuardrailFor(
+        Test $test,
+        array $totals,
+        array $visitors,
+        string $key,
+        int $watched,
+        bool $isBySplit = false,
+    ): array {
         $settings = $test->getGuardrail();
         $goalType = $test->getGuardrailGoalType();
         $goalKey = $goalType ?? TrackingService::ANY_GOAL;
@@ -1622,7 +1655,8 @@ class StatsService extends Component
             $converted[Test::VARIANT_CONTROL],
             $pair[Test::VARIANT_VARIANT],
             $converted[Test::VARIANT_VARIANT],
-            $controlRate * $settings['drop'] / 100
+            $controlRate * $settings['drop'] / 100,
+            $isBySplit,
         );
 
         $result['shouldTrigger'] = $ratio !== null && $ratio >= 1 / (1 - $confidence);

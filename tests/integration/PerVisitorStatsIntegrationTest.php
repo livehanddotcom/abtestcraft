@@ -463,21 +463,154 @@ class PerVisitorStatsIntegrationTest extends Unit
                 ['control' => [400, 200, 0], 'variant' => [370, 150, 30]], 'control', null,
             ],
             'there\'s no winner' => [['control' => [3000, 300, 0], 'variant' => [2946, 312, 126]], null, null],
+            // R58-C3-2: how many the split says is chance, too. With 400 in each this would be 98.7% sure, but the
+            // variant's 235 against the original's 200 are only 90.7%
+            'it seems to win with them, too' => [
+                ['control' => [400, 200, 0], 'variant' => [370, 235, 30]], 'variant', 'variant',
+            ],
+            'it wins with them, too, though half of all convert' => [
+                ['control' => [400, 200, 0], 'variant' => [370, 262, 30]], 'variant', null,
+            ],
+            'as uneven as chance can make them' => [
+                ['control' => [400, 200, 5], 'variant' => [370, 215, 12]], 'variant', null,
+            ],
+            'just more uneven than that' => [
+                ['control' => [400, 200, 4], 'variant' => [370, 215, 12]], 'variant', 'variant',
+            ],
+            'the winner lacks fewer than the other variant' => [
+                ['control' => [400, 200, 0], 'variant' => [375, 238, 25], 'variant2' => [370, 205, 30]],
+                'variant', 'variant2',
+            ],
+            'too few visitors for a winner, and the split is off' => [
+                ['control' => [60, 30, 0], 'variant' => [50, 40, 40]], null, 'variant', true,
+            ],
         ];
     }
 
-    /** The same for the guardrail: a variant seems to do worse than an original that lacks those who didn't convert */
-    public function testTheGuardrailWaitsIfTheOriginalLacksVisitors(): void
+    /**
+     * R58-C3-2: results are looked at again and again, and this check asked for 95% each time. Identical versions got a
+     * winner without any doubt in up to 22% of tests, instead of 5%.
+     *
+     * @dataProvider looksWithVisitorsWhoWereMissed
+     * @param array<array{array{int, int, int}, array{int, int, int}, string|null, string|null}> $looks What there was of
+     *     the original and the variant (visitors, converted ones, how many were missed at first), the winner then, and
+     *     the version that lacks visitors
+     */
+    public function testAWinnerHasToBeOneWithTheVisitorsNobodyCountedAtEachLook(array $looks): void
+    {
+        $stats = ABTestCraft::getInstance()->stats;
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        foreach ($looks as $number => [$control, $variant, $winner, $lacks]) {
+            $this->setStats($test, [$control[0], $control[1]], [$variant[0], $variant[1]]);
+            $this->setStats($test, [$control[2], 0], [$variant[2], 0], TrackingService::MISSED);
+            foreach ([$stats->getSummaryStats($test), $stats->getBatchTestStats([$test])[$test->id]] as $result) {
+                $this->assertSame([$winner, $lacks], [$result['winner'], $result['lacksVisitors']], "Look $number");
+            }
+        }
+        // Once ended it stays as it was
+        $last = $result;
+        ABTestCraft::getInstance()->tests->completeTest($test, $last['winner'], false);
+        $ended = $stats->getSummaryStats(ABTestCraft::getInstance()->tests->getTestById($test->id));
+        $this->assertSame([$winner, $lacks], [$ended['winner'], $ended['lacksVisitors']]);
+    }
+
+    /** @return array<string, array<mixed>> */
+    public static function looksWithVisitorsWhoWereMissed(): array
+    {
+        return [
+            // 98.4% at the first look, and 93.5% with them. Later 97.5%: a first look would take that, a later one doesn't
+            'not sure enough with them at the first look' => [[
+                [[3000, 300, 0], [2900, 347, 20], 'variant', 'variant'],
+                [[6000, 600, 0], [5900, 680, 40], 'variant', 'variant'],
+                // 99.98% with them
+                [[6000, 600, 0], [5900, 735, 40], 'variant', null],
+                // That stays, as a winner does
+                [[6000, 600, 0], [5900, 690, 40], 'variant', null],
+            ]],
+            'called before anybody was missed' => [[
+                [[3000, 300, 0], [3000, 357, 0], 'variant', null],
+                // 93.2% with them: it's called already
+                [[6000, 600, 0], [5900, 665, 40], 'variant', null],
+                // 74.4%: too little to stay
+                [[6000, 600, 0], [5900, 640, 40], 'variant', 'variant'],
+            ]],
+            'looked at before anybody was missed' => [[
+                [[3000, 300, 0], [3000, 320, 0], null, null],
+                // 99.91%, and 99.4% with them. The first look is over, so that's too little
+                [[6000, 600, 0], [5880, 700, 60], 'variant', 'variant'],
+            ]],
+            'seen before the planned sample, which is no look' => [[
+                [[300, 30, 0], [290, 40, 10], null, null],
+                // 98.8% with them: enough at the first look only
+                [[3000, 300, 0], [2950, 365, 20], 'variant', null],
+            ]],
+            // What the first look saw counts, also if nothing could be said then
+            'the split was off at the first look' => [[
+                [[6000, 600, 0], [5500, 669, 80], 'variant', 'variant'],
+                [[15000, 1500, 0], [14750, 1640, 120], 'variant', 'variant'],
+            ]],
+        ];
+    }
+
+    /** A variant that the guardrail switched off is out of it, and so are those of its visitors who were missed */
+    public function testWhoeverWasMissedInASwitchedOffVariantDoesntMatter(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest(['startedAt' => '-10 days'], 2);
+        $this->setStats($test, [400, 200], [400, 240]);
+        $this->addStats($test, 'variant2', visitors: 300, converted: 150);
+        $this->addStats($test, 'variant2', visitors: 60, goalType: TrackingService::MISSED);
+        $off = ['disabledAt' => Db::prepareDateForDb(new DateTime())];
+        Db::update('{{%abtestcraft_variants}}', $off, ['testId' => $test->id, 'key' => 'variant2']);
+        $plugin->variants->forget((int) $test->id);
+
+        $stats = $plugin->stats->getSummaryStats($plugin->tests->getTestById((int) $test->id));
+
+        $this->assertSame([Test::VARIANT_VARIANT, null], [$stats['winner'], $stats['lacksVisitors']]);
+    }
+
+    /** It's judged once then, at the threshold itself, with the visitors nobody counted as well */
+    public function testATestThatEndedUnseenIsJudgedOnceWithTheVisitorsNobodyCounted(): void
+    {
+        $stats = ABTestCraft::getInstance()->stats;
+        $test = $this->createTest(['startedAt' => '-10 days', 'status' => Test::STATUS_COMPLETED]);
+        // 95.4% with them, and 93.5%
+        foreach ([[[2950, 351, 20], null], [[2900, 347, 20], 'variant']] as [$variant, $lacks]) {
+            $this->setStats($test, [3000, 300], [$variant[0], $variant[1]]);
+            $this->setStats($test, [0, 0], [$variant[2], 0], TrackingService::MISSED);
+            $result = $stats->getSummaryStats($test);
+            $this->assertSame([Test::VARIANT_VARIANT, $lacks], [$result['winner'], $result['lacksVisitors']]);
+        }
+        $this->assertNull(ABTestCraft::getInstance()->state->get('winnerLooks.' . $test->id), 'Nothing to remember');
+    }
+
+    /**
+     * The same for the guardrail: a variant seems to do worse than an original that lacks those who didn't convert
+     *
+     * @dataProvider variantsThatSeemToDoWorse
+     */
+    public function testTheGuardrailWaitsIfTheOriginalLacksVisitors(int $original, int $variant, bool $isWorse): void
     {
         $test = $this->createTest(['startedAt' => '-10 days']);
         $test->guardrail = ['enabled' => true, 'drop' => 10] + Test::GUARDRAIL_DEFAULTS;
-        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 1600, converted: 960);
-        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 1800, converted: 900);
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 1600, converted: $original);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 1800, converted: $variant);
         $triggers = fn(): bool => ABTestCraft::getInstance()->stats->getSummaryStats($test)['guardrail']['shouldTrigger'];
         $this->assertTrue($triggers(), 'It does worse');
 
         $this->addStats($test, Test::VARIANT_CONTROL, visitors: 300, goalType: TrackingService::MISSED);
-        $this->assertFalse($triggers(), 'With 200 more who didn’t convert, the original does as well as the variant');
+        $this->assertSame($isWorse, $triggers(), 'With the 200 more that the original should have');
+    }
+
+    /** @return array<string, array{int, int, bool}> Converted ones of both, and whether it does worse all the same */
+    public static function variantsThatSeemToDoWorse(): array
+    {
+        return [
+            'almost as well as an original with all its visitors' => [960, 900, false],
+            // R58-C3-2: far less likely if 1,800 had been counted there, but that's only what the split says
+            '15% worse, which the split\'s own chance can make' => [1000, 850, false],
+            '16% worse' => [1000, 840, true],
+        ];
     }
 
     /**
@@ -638,6 +771,7 @@ class PerVisitorStatsIntegrationTest extends Unit
         $plugin = ABTestCraft::getInstance();
         $test = $this->createTest(['startedAt' => '-10 days']);
         $this->setStats($test, [3000, 300], [3000, 353]);
+        $this->setStats($test, [30, 0], [0, 0], TrackingService::MISSED);
         $switch = function (?string $at) use ($plugin, $test): Test {
             Db::update('{{%abtestcraft_variants}}', ['disabledAt' => $at], ['testId' => $test->id]);
             $plugin->variants->forget((int) $test->id);
