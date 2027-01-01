@@ -44,10 +44,15 @@ final class CloudflareCopiesIntegrationTest extends Unit
         Connection::begin(Address::host($this->baseUrl));
         $this->check();
         foreach ($isInBoth ? ['control', 'variant'] : ['variant'] as $version) {
-            foreach ([101, 102, 103, 104] as $i => $who) {
-                $this->later($i === 2 ? 61 : 0);
-                $this->open($who, $this->in($this->test, $version));
-            }
+            $this->haveReady($version);
+        }
+    }
+
+    private function haveReady(string $version): void
+    {
+        foreach ([101, 102, 103, 104] as $i => $who) {
+            $this->later($i === 2 ? 61 : 0);
+            $this->open($who, $this->in($this->test, $version));
         }
     }
 
@@ -341,6 +346,43 @@ final class CloudflareCopiesIntegrationTest extends Unit
         // (... and their next view is one)
         $this->open(1, $cookies);
         $this->assertSame([$before[0], $before[1] + 4], $this->counted());
+    }
+
+    /**
+     * ... and while this server is still making the page. Theirs is as it was, but the other version's time is over and
+     * nobody has opened that one since, so nobody gets a copy for now.
+     */
+    public function testAViewIsCountedOnceIfItsReportOvertakesCloudflaresRequest(): void
+    {
+        $flag = var_export(CRAFT_ROOT_PATH . self::FLAG, true);
+        $this->haveCopies(code: <<<PHP
+            \yii\base\Event::on(\craft\web\View::class, 'beforeRenderPageTemplate', static function () {
+                if (is_file($flag)) {
+                    [\$mark, \$url] = json_decode(file_get_contents($flag), true);
+                    unlink($flag);
+                    \$plugin = \livehand\abtestcraft\ABTestCraft::getInstance();
+                    \$ofThisRequest = \$plugin->cloudflareCopies;
+                    \$plugin->set('cloudflareCopies', new \livehand\abtestcraft\cloudflare\Copies());
+                    \$plugin->cloudflareCopies->reported(\$mark, true, \$url);
+                    \$plugin->set('cloudflareCopies', \$ofThisRequest);
+                }
+            });
+            PHP, isInBoth: false);
+        $this->later(100);
+        $this->haveReady('control');
+        [$cookies, $name] = $this->returningVisitor(1, 'control');
+        $copy = $this->open(1, $cookies, $name);
+        $this->assertIsCopy($copy, 'control');
+        $this->later(220);
+        $before = $this->counted();
+        file_put_contents(CRAFT_ROOT_PATH . self::FLAG, json_encode([$this->mark($copy), $this->baseUrl . self::PAGE]));
+
+        $this->assertIsTheirOwn($this->open(1, $cookies, $name), 'control');
+
+        $this->assertFileDoesNotExist(CRAFT_ROOT_PATH . self::FLAG, 'Reported in the middle of it');
+        $this->assertSame([$before[0], $before[1] + 1], $this->counted());
+        $this->assertIsTheirOwn($this->open(1, $cookies, $name), 'control');
+        $this->assertSame([$before[0], $before[1] + 2], $this->counted(), 'Their next view is another one');
     }
 
     /** ... unless it was they who got the page from here: then the copy they get next is another view */

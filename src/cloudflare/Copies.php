@@ -39,6 +39,8 @@ final class Copies extends Component
     private const COUNTED = 'abtestcraft.cloudflare.counted.';
     private const HERE = 'here';
     private const BROWSER = 'browser';
+    /** Nobody yet: their request for it has only just come in */
+    private const ASKED = 'asked';
     private const SAME_VIEW = 60;
 
     /** The copy this request asks for, or '' for a name that can't be one. Null for an ordinary request. */
@@ -88,6 +90,10 @@ final class Copies extends Component
         Caching::forbid();
         if ($this->check === null && $this->first === null) {
             $this->take($address);
+            if ($this->asked !== '' && self::visitorId() !== '') {
+                $note = [self::ASKED, time() + self::SAME_VIEW];
+                Craft::$app->getCache()->add(self::countedKey($this->asked), $note, self::SAME_VIEW);
+            }
         }
     }
 
@@ -134,6 +140,8 @@ final class Copies extends Component
         if ($address === null || !$plugin->cloudflareCheck->hasPassed($address)) {
             return false;
         }
+        // (It's counted when their browser reports it, and only then)
+        Craft::$app->getCache()->delete(self::countedKey((string) $this->asked));
         $page = (new Mark(Mark::COPY, (int) $test->id, $label, (string) $this->asked, $address))->putIn($page);
         (new Copy($page, $view->before, $left))->putIn($response);
 
@@ -269,9 +277,10 @@ final class Copies extends Component
     /**
      * Whether the other one of the two has just counted this view. When a copy is out of date, Cloudflare still hands
      * it out, and asks for the next one with that visitor's request. This server counts that as a view if it has no
-     * copy to give, and their browser reports the old one: whichever comes first.
+     * copy to give, and their browser reports the old one: whichever comes first. (That can be the report, while this
+     * server is still making the page.)
      *
-     * @param bool $isLast Whether the other one won't come after this
+     * @param bool $isLast Whether the other one won't come after this, unless it's here already
      */
     private static function isSameView(string $copy, string $by, bool $isLast = false): bool
     {
@@ -280,13 +289,14 @@ final class Copies extends Component
         if (!$isLast && $cache->add($key, $note, self::SAME_VIEW)) {
             return false;
         }
-        [$last, $until] = $cache->get($key) ?: [$by, 0];
-        if ($last !== $by && $until > time()) {
+        [$last, $until] = $cache->get($key) ?: [null, 0];
+        $last = $until > time() ? $last : null;
+        if ($last !== null && $last !== $by && $last !== self::ASKED) {
             $cache->delete($key);
 
             return true;
         }
-        if (!$isLast) {
+        if (!$isLast || $last === self::ASKED) {
             $cache->set($key, $note, self::SAME_VIEW);
         }
 
