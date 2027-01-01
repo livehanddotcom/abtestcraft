@@ -36,6 +36,12 @@ final class CloudflarePagePolicyTest extends Unit
             'only the site’s files' => [false, ["script-src 'self'"]],
             'by default, only those' => [false, ["default-src https:"]],
             'another rule for elements' => [false, ["script-src 'unsafe-inline'; script-src-elem 'self'"]],
+            '... which older browsers don’t know' => [false, ["script-src 'self'; script-src-elem 'unsafe-inline'"]],
+            '... and both allow it' => [true, ["default-src 'self' 'unsafe-inline'; script-src-elem 'unsafe-inline'"]],
+            'one with a letter that browsers don’t take' => [
+                false, ["default-src 'self'; script-src 'unsafe-inline' https://bücher.example"],
+            ],
+            '... so that it forbids nothing' => [true, ["script-src 'self' https://bücher.example; img-src 'self'"]],
             'a nonce, which goes before' => [false, ["script-src 'unsafe-inline' 'nonce-abc123'"]],
             'a hash, too' => [false, ["Script-Src 'unsafe-inline' 'sha256-abc='"]],
             'trust passed on' => [false, ["script-src 'unsafe-inline' 'strict-dynamic'"]],

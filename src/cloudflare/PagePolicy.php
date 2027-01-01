@@ -23,7 +23,9 @@ final class PagePolicy
     {
         foreach (self::all($html, $policies) as $rules) {
             $default = $rules['default-src'] ?? null;
-            $isAllowed = self::canRun($rules['script-src-elem'] ?? $rules['script-src'] ?? $default)
+            $scripts = $rules['script-src'] ?? $default;
+            // (Safari before 15.4 and Firefox before 108 don't know script-src-elem, and go by the other one)
+            $isAllowed = self::canRun($scripts) && self::canRun($rules['script-src-elem'] ?? $scripts)
                 && self::canSend($rules['connect-src'] ?? $default, $address)
                 && array_diff(self::NEEDED, $rules['sandbox'] ?? self::NEEDED) === [];
             if (!$isAllowed) {
@@ -52,7 +54,8 @@ final class PagePolicy
         $all = [];
         foreach (explode(',', strtolower(implode(',', $policies))) as $policy) {
             $rules = [];
-            foreach (explode(';', $policy) as $directive) {
+            // (Browsers leave out a directive with anything but ASCII in it)
+            foreach (preg_grep('/[^\x00-\x7F]/', explode(';', $policy), PREG_GREP_INVERT) ?: [] as $directive) {
                 $words = preg_split('/\s+/', $directive, -1, PREG_SPLIT_NO_EMPTY) ?: [''];
                 // (Of two alike, the first counts)
                 $rules[$words[0]] ??= array_slice($words, 1);
