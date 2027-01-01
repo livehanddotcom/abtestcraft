@@ -385,13 +385,14 @@ final class CloudflareCountingIntegrationTest extends Unit
     public function testWhichCopiesThereWereIsForgottenLater(): void
     {
         [$old, $new] = ['https://www.example.com/old', 'https://www.example.com/new'];
-        $rows = static fn(): int => (int) (new Query())->from('{{%abtestcraft_state}}')
-            ->where(['like', 'key', GivenCopies::KEY . '%', false])->count();
-        $before = $rows();
+        // (Another test's can be there, and as old)
+        $keys = [GivenCopies::KEY . sha1($old), GivenCopies::KEY . 'ads.' . sha1($new)];
+        $rows = static fn(): array => (new Query())->select(['key'])->from('{{%abtestcraft_state}}')
+            ->where(['key' => $keys])->column();
         GivenCopies::note($old, false);
         GivenCopies::note($new, true);
         try {
-            $this->assertSame($before + 2, $rows());
+            $this->assertEqualsCanonicalizing($keys, $rows());
             $this->assertSame(
                 [true, false, false, true],
                 [
@@ -402,11 +403,11 @@ final class CloudflareCountingIntegrationTest extends Unit
             Db::update(
                 '{{%abtestcraft_state}}',
                 ['dateUpdated' => Db::prepareDateForDb(new \DateTime('-2 days'))],
-                ['key' => GivenCopies::KEY . sha1($old)],
+                ['key' => $keys[0]],
                 updateTimestamp: false,
             );
             Craft::$app->getGc()->trigger(Gc::EVENT_RUN);
-            $this->assertSame($before + 1, $rows());
+            $this->assertSame([$keys[1]], $rows());
             $this->assertTrue(GivenCopies::canBeOut($new, true));
         } finally {
             array_map(GivenCopies::forget(...), [$old, $new]);
