@@ -12,6 +12,7 @@ use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\migrations\m261126_000001_per_visitor_stats;
+use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
@@ -544,12 +545,60 @@ class PerVisitorStatsIntegrationTest extends Unit
                 // 98.8% with them: enough at the first look only
                 [[3000, 300, 0], [2950, 365, 20], 'variant', null],
             ]],
+            // It was only called because it lacked visitors, and a winner stays one while it's 80% sure. Here it's 89.9%
+            'the other version came to lack as many' => [[
+                [[3000, 300, 0], [2900, 347, 20], 'variant', 'variant'],
+                [[5900, 600, 20], [5900, 655, 20], 'variant', 'variant'],
+                [[8900, 900, 30], [8900, 975, 22], 'variant', 'variant'],
+                // 99.97%
+                [[8900, 900, 30], [8900, 1060, 30], 'variant', null],
+            ]],
+            // (That the split is off isn't put down to them)
+            'the other version came to lack as many, and lost some in another way' => [[
+                [[3000, 300, 0], [2900, 347, 20], 'variant', 'variant'],
+                [[6000, 600, 20], [5500, 560, 20], null, null],
+            ]],
+            // ... and if that's the one that was missed more often, it's still the winner that seems too good
+            'the other version came to lack more' => [[
+                [[3000, 300, 0], [2900, 347, 20], 'variant', 'variant'],
+                [[5900, 600, 26], [5900, 655, 20], 'variant', 'variant'],
+            ]],
+            'it was called before, and both lack some by now' => [[
+                [[3000, 300, 0], [3000, 357, 0], 'variant', null],
+                [[6000, 600, 0], [5900, 665, 40], 'variant', null],
+                [[11900, 1200, 40], [11900, 1290, 40], 'variant', null],
+            ]],
             // What the first look saw counts, also if nothing could be said then
             'the split was off at the first look' => [[
                 [[6000, 600, 0], [5500, 669, 80], 'variant', 'variant'],
                 [[15000, 1500, 0], [14750, 1640, 120], 'variant', 'variant'],
             ]],
         ];
+    }
+
+    /** Only the days since the split was changed can be compared with it. Who was missed before is still missing */
+    public function testAWinnerInDoubtStaysSoWhenTheSplitIsChanged(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest(['startedAt' => '-10 days']);
+        $result = function () use ($plugin, $test): array {
+            $stats = $plugin->stats->getSummaryStats($test);
+
+            return [$stats['winner'], $stats['lacksVisitors'], $stats['doubt']['reason'] ?? null];
+        };
+        $this->setStats($test, [370, 298], [400, 346]);
+        $this->setStats($test, [30, 0], [0, 0], TrackingService::MISSED);
+        $this->assertSame([Test::VARIANT_VARIANT, Test::VARIANT_CONTROL, 'missingVisitors'], $result());
+
+        $ofTest = ['testId' => $test->id];
+        Db::update('{{%abtestcraft_daily_stats}}', ['date' => (new DateTime('-5 days'))->format('Y-m-d')], $ofTest);
+        $changes = [['label' => 'Traffic split', 'from' => '40%', 'to' => '50%']];
+        $item = $plugin->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => $changes]);
+        $changed = ['eventAt' => Db::prepareDateForDb(new DateTime('-4 days'))];
+        Db::update('{{%abtestcraft_activity}}', $changed, ['id' => $item->id]);
+        $this->addStats($test, Test::VARIANT_CONTROL, visitors: 100, converted: 80);
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 100, converted: 86);
+        $this->assertSame([Test::VARIANT_VARIANT, Test::VARIANT_CONTROL, 'missingVisitors'], $result());
     }
 
     /** A variant that the guardrail switched off is out of it, and so are those of its visitors who were missed */
@@ -560,6 +609,8 @@ class PerVisitorStatsIntegrationTest extends Unit
         $this->setStats($test, [400, 200], [400, 240]);
         $this->addStats($test, 'variant2', visitors: 300, converted: 150);
         $this->addStats($test, 'variant2', visitors: 60, goalType: TrackingService::MISSED);
+        $before = $plugin->stats->getSummaryStats($test);
+        $this->assertSame([Test::VARIANT_VARIANT, 'variant2'], [$before['winner'], $before['lacksVisitors']]);
         $off = ['disabledAt' => Db::prepareDateForDb(new DateTime())];
         Db::update('{{%abtestcraft_variants}}', $off, ['testId' => $test->id, 'key' => 'variant2']);
         $plugin->variants->forget((int) $test->id);
@@ -600,6 +651,10 @@ class PerVisitorStatsIntegrationTest extends Unit
 
         $this->addStats($test, Test::VARIANT_CONTROL, visitors: 300, goalType: TrackingService::MISSED);
         $this->assertSame($isWorse, $triggers(), 'With the 200 more that the original should have');
+
+        // (It goes by what's so now, unlike a winner)
+        $this->addStats($test, Test::VARIANT_VARIANT, visitors: 300, goalType: TrackingService::MISSED);
+        $this->assertTrue($triggers(), 'The variant came to lack as many');
     }
 
     /** @return array<string, array{int, int, bool}> Converted ones of both, and whether it does worse all the same */

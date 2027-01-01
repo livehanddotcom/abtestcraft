@@ -545,8 +545,10 @@ class StatsService extends Component
         )), $activeVariants, $metric);
         $srm = $this->checkSampleRatio($test, $activeVisitors, $missed);
         // Some of a version's visitors may never have been counted: then a winner has to be one with them, too, at each
-        // look by what was seen before. (Until this, that's what was seen of the test itself.)
-        $complete = $this->withNeverCounted($test, $activeVisitors, $missed);
+        // look by what was seen before. (Until this, that's what was seen of the test itself.) And from then on: if
+        // the other versions come to lack as many, a winner that was called because of it would stay called.
+        $wasUneven = self::readLooks($storedLooks, "$question|all") !== null;
+        $complete = $this->withNeverCounted($test, $activeVisitors, $missed, $wasUneven);
         $winnerWithAll = $complete === null || !$verdictReady ? null : $this->winnerAmong(
             $test,
             array_replace($visitors, $complete['visitors']),
@@ -559,7 +561,12 @@ class StatsService extends Component
         );
         $isSplitOff = $srm['detected'] ?? false;
         $isOnlyWithout = $winner !== null && $winner !== $winnerWithAll;
-        $lacksVisitors = $complete !== null && ($isSplitOff || $isOnlyWithout) ? $complete['version'] : null;
+        $lacksVisitors = null;
+        if ($complete !== null && ($isOnlyWithout || ($isSplitOff && $complete['isUneven']))) {
+            // (When each lacks about as many by now, what matters is that the winner does)
+            $isWinners = !$complete['isUneven'] && ($missed[$winner] ?? 0) > 0;
+            $lacksVisitors = $isWinners ? $winner : $complete['version'];
+        }
 
         // A variant that was called the winner and has faded too far since: told, as people had its email (R20-W3)
         $pastWinner = null;
@@ -726,7 +733,8 @@ class StatsService extends Component
         // Why the result shouldn't be acted on as it is, if there's a reason
         $stats['doubt'] = $this->findDoubt($test, $stats, $activeVisitors);
 
-        $stats['guardrail'] = $this->evaluateGuardrail($test, $totals, $visitors, $complete['visitors'] ?? null);
+        $withAll = ($complete['isUneven'] ?? false) ? $complete['visitors'] : null;
+        $stats['guardrail'] = $this->evaluateGuardrail($test, $totals, $visitors, $withAll);
 
         $stats['timeEstimate'] = $this->estimateTime($test, $stats, $activeVisitors);
 
@@ -1782,19 +1790,23 @@ class StatsService extends Component
      *
      * @param array<string, int> $visitors Versions still taking new visitors
      * @param array<string, int> $missed How many of them were missed
-     * @return array{version: string, visitors: array<string, int>}|null
+     * @param bool $wasUneven Whether a version lacked visitors at an earlier look: then also if none seems to now
+     * @return array{version: string, visitors: array<string, int>, isUneven: bool}|null `version`: the one that most
+     *     were missed of
      */
-    private function withNeverCounted(Test $test, array $visitors, array $missed): ?array
+    private function withNeverCounted(Test $test, array $visitors, array $missed, bool $wasUneven): ?array
     {
+        $missed = array_intersect_key($missed, $visitors);
         if (array_sum($missed) === 0) {
             return null;
         }
-        [$counted, $missed] = $this->countsOfThisSplit($test, array_keys($visitors))
-            ?? [$visitors, array_intersect_key($missed, $visitors)];
+        [$counted, $missedSince] = $this->countsOfThisSplit($test, array_keys($visitors)) ?? [$visitors, $missed];
         $shares = array_intersect_key($test->getTrafficShares(), $visitors);
-        if ((Statistics::goodnessOfFitPValue($missed, $shares) ?? 1.0) >= self::MISSED_P_VALUE) {
+        $isUneven = (Statistics::goodnessOfFitPValue($missedSince, $shares) ?? 1.0) < self::MISSED_P_VALUE;
+        if (!$isUneven && !$wasUneven) {
             return null;
         }
+        $missed = array_sum($missedSince) > 0 ? $missedSince : $missed;
         [$version, $most, $mostMissed] = ['', 0.0, 0.0];
         foreach ($shares as $key => $share) {
             $most = max($most, $counted[$key] / max(1, $share));
@@ -1808,7 +1820,7 @@ class StatsService extends Component
             }
         }
 
-        return ['version' => $version, 'visitors' => $visitors];
+        return ['version' => $version, 'visitors' => $visitors, 'isUneven' => $isUneven];
     }
 
     /**
