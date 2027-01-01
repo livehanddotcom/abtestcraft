@@ -41,7 +41,10 @@ final class CloudflarePagePolicyTest extends Unit
             'one with a letter that browsers don’t take' => [
                 false, ["default-src 'self'; script-src 'unsafe-inline' https://bücher.example"],
             ],
-            '... so that it forbids nothing' => [true, ["script-src 'self' https://bücher.example; img-src 'self'"]],
+            '... which older ones do' => [false, ["script-src 'self' https://bücher.example; img-src 'self'"]],
+            '... in what’s about something else' => [
+                true, ["script-src 'unsafe-inline'; img-src 'self' https://bücher.example"],
+            ],
             'a nonce, which goes before' => [false, ["script-src 'unsafe-inline' 'nonce-abc123'"]],
             'a hash, too' => [false, ["Script-Src 'unsafe-inline' 'sha256-abc='"]],
             'trust passed on' => [false, ["script-src 'unsafe-inline' 'strict-dynamic'"]],
@@ -50,6 +53,9 @@ final class CloudflarePagePolicyTest extends Unit
             'the first of two rules alike counts' => [true, ["script-src 'unsafe-inline'; script-src 'self'"]],
             'in the page' => [false, [], $meta('script-src &#039;self&#039;')],
             'in the page, and allowed' => [true, [], $meta("script-src 'unsafe-inline'")],
+            'in the page, with a comma that belongs to it' => [false, [], $meta("script-src 'unsafe-inline', img-src *")],
+            '... or ends it, in some browsers' => [false, [], $meta("img-src *, script-src 'self'")],
+            '... and doesn’t matter' => [true, [], $meta("script-src 'unsafe-inline'; img-src https://a.example, *")],
             'in the page, in a way that can’t be read' => [true, [], '<meta http-equiv=content-security-policy>'],
         ];
     }

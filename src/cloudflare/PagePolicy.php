@@ -37,33 +37,47 @@ final class PagePolicy
     }
 
     /**
-     * Every policy has to allow it
+     * Every policy has to allow it, in each way that browsers read it
      *
      * @param string[] $policies
      * @return list<array<string, string[]>> Of each, what it says by directive, in small letters
      */
     private static function all(string $html, array $policies): array
     {
-        // (A policy can also be in the page: `<meta http-equiv="Content-Security-Policy" content="...">`)
+        $policies = explode(',', implode(',', $policies));
+        // (A policy can also be in the page: `<meta http-equiv="Content-Security-Policy" content="...">`. By the
+        // standard a comma is a part of it there, and doesn't end it. Not all browsers keep to that.)
         preg_match_all('/<meta\b[^>]*\bcontent-security-policy\b[^>]*>/i', $html, $tags);
         foreach ($tags[0] as $tag) {
-            $policies[] = preg_match('/\bcontent\s*=\s*(["\'])(.*?)\1/is', $tag, $match) === 1
-                ? html_entity_decode($match[2], ENT_QUOTES)
-                : '';
+            $isRead = preg_match('/\bcontent\s*=\s*(["\'])(.*?)\1/is', $tag, $match) === 1;
+            $policy = $isRead ? html_entity_decode($match[2], ENT_QUOTES) : '';
+            array_push($policies, $policy, ...explode(',', $policy));
         }
         $all = [];
-        foreach (explode(',', strtolower(implode(',', $policies))) as $policy) {
-            $rules = [];
-            // (Browsers leave out a directive with anything but ASCII in it)
-            foreach (preg_grep('/[^\x00-\x7F]/', explode(';', $policy), PREG_GREP_INVERT) ?: [] as $directive) {
-                $words = preg_split('/\s+/', $directive, -1, PREG_SPLIT_NO_EMPTY) ?: [''];
-                // (Of two alike, the first counts)
-                $rules[$words[0]] ??= array_slice($words, 1);
-            }
-            $all[] = $rules;
+        foreach (array_unique($policies) as $policy) {
+            $directives = explode(';', strtolower($policy));
+            $all[] = self::byName($directives);
+            // (One with anything but ASCII in it counts for nothing, but older browsers don't know that)
+            $all[] = self::byName(preg_grep('/[^\x00-\x7F]/', $directives, PREG_GREP_INVERT) ?: []);
         }
 
         return $all;
+    }
+
+    /**
+     * @param string[] $directives
+     * @return array<string, string[]>
+     */
+    private static function byName(array $directives): array
+    {
+        $rules = [];
+        foreach ($directives as $directive) {
+            $words = preg_split('/\s+/', $directive, -1, PREG_SPLIT_NO_EMPTY) ?: [''];
+            // (Of two alike, the first counts)
+            $rules[$words[0]] ??= array_slice($words, 1);
+        }
+
+        return $rules;
     }
 
     /** @param string[]|null $sources Null if the policy says nothing about it */
