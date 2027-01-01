@@ -189,11 +189,6 @@ final class ReadyPagesPlacesIntegrationTest extends Unit
     ): void {
         $app = Craft::$app;
         [$vendor, $paths, $plugins] = [$app->getVendorPath(), $app->getPath(), $app->getPlugins()];
-        $haveIn = static function (string $folder) use ($app): void {
-            $app->setVendorPath($folder);
-            // (It remembers the last one)
-            $app->set('path', new Path());
-        };
         $folder = self::PACKAGE . '/' . md5($package);
         $file = "$folder/$package/src/services/Service.php";
         FileHelper::writeToFile($file, "<?php \$ip = Craft::\$app->getRequest()->$asks;");
@@ -203,7 +198,7 @@ final class ReadyPagesPlacesIntegrationTest extends Unit
             true,
         );
         try {
-            $haveIn($folder);
+            self::havePackagesIn($folder);
             $this->assertFalse($isAsked());
             if ($setting !== null) {
                 $app->set('plugins', self::pluginsWith($package, [$setting => false]));
@@ -212,7 +207,7 @@ final class ReadyPagesPlacesIntegrationTest extends Unit
                 $this->assertTrue($isAsked());
             }
             // (Any other package does ask for the page)
-            $haveIn(dirname($folder));
+            self::havePackagesIn(dirname($folder));
             $this->assertTrue($isAsked());
         } finally {
             $app->set('plugins', $plugins);
@@ -234,6 +229,41 @@ final class ReadyPagesPlacesIntegrationTest extends Unit
             'Patrol, in maintenance mode' => ['verbb/patrol', 'getRemoteIP()', 'maintenanceModeEnabled'],
             'Sherlock, for some only' => ['putyourlightson/craft-sherlock', 'getUserIP()', 'restrictFrontEndIpAddresses'],
         ];
+    }
+
+    /**
+     * What a package's file asks is looked up once, until Composer's list of packages is another. By what's in that
+     * list: where a server's files all have the same time, an update doesn't show in it.
+     */
+    public function testAPackageThatAsksSinceItsUpdate(): void
+    {
+        [$vendor, $paths] = [Craft::$app->getVendorPath(), Craft::$app->getPath()];
+        $folder = self::PACKAGE . '/updated';
+        $file = "$folder/someone/geo/src/Geo.php";
+        $asks = static function (string $version, string $code) use ($folder, $file): array {
+            FileHelper::writeToFile($file, "<?php $code");
+            $list = "$folder/composer/installed.php";
+            FileHelper::writeToFile($list, "<?php return ['someone/geo' => '$version'];");
+            touch($list, 315532801);
+            clearstatcache();
+
+            return AskingCode::inPackages([realpath($file)]);
+        };
+        try {
+            self::havePackagesIn($folder);
+            $this->assertSame([], $asks('1.0.0', '$country = "France";'));
+            $this->assertSame(['header cf-ipcountry'], $asks('1.1.0', '$country = $_SERVER["HTTP_CF_IPCOUNTRY"];'));
+        } finally {
+            Craft::$app->setVendorPath($vendor);
+            Craft::$app->set('path', $paths);
+        }
+    }
+
+    private static function havePackagesIn(string $folder): void
+    {
+        Craft::$app->setVendorPath($folder);
+        // (It remembers the last one)
+        Craft::$app->set('path', new Path());
     }
 
     /** @param array<string, mixed> $settings */

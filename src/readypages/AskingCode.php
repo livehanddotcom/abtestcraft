@@ -239,8 +239,9 @@ final class AskingCode
             $files[substr(md5($path, true), 0, self::HASH_BYTES)] = [$path, $file];
         }
         $cache = Craft::$app->getCache();
+        // (By what's in Composer's list: some tools that build servers give every file the same time)
         $installed = Craft::$app->getPath()->getVendorPath() . '/composer/installed.php';
-        $key = self::CACHE_KEY . md5(ABTestCraft::getInstance()->getVersion() . (string) @filemtime($installed));
+        $key = self::CACHE_KEY . md5(ABTestCraft::getInstance()->getVersion() . (string) @md5_file($installed));
         $known = $cache->get($key);
         ['files' => $searched, 'asked' => $asked] = is_array($known) ? $known : ['files' => '', 'asked' => []];
         $new = array_diff_key($files, array_flip(str_split($searched, self::HASH_BYTES)));
