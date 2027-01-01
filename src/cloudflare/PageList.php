@@ -32,6 +32,13 @@ final class PageList
      */
     public static function of(string $host): array
     {
+        // (A test that was saved a moment ago has to be on it, and read replicas can still be without it)
+        return Craft::$app->getDb()->usePrimary(static fn() => self::find($host));
+    }
+
+    /** @return string[] */
+    private static function find(string $host): array
+    {
         $tests = self::testsOn($host);
         $paths = self::ownPages($tests);
         foreach ($tests as $test) {

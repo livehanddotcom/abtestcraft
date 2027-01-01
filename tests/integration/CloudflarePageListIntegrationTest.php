@@ -25,6 +25,7 @@ use livehand\abtestcraft\tests\Support\CloudflareClock;
 use livehand\abtestcraft\tests\Support\FakeCloudflare;
 use livehand\abtestcraft\tests\Support\FakeZone;
 use livehand\abtestcraft\tests\Support\PageRenders;
+use livehand\abtestcraft\tests\Support\ReplicaBehind;
 use yii\base\Event;
 use yii\caching\ArrayCache;
 use yii\queue\PushEvent;
@@ -38,6 +39,7 @@ require_once dirname(__DIR__) . '/_support/CloudflareClock.php';
 class CloudflarePageListIntegrationTest extends Unit
 {
     use PageRenders;
+    use ReplicaBehind;
 
     private const HOST = 'www.example.com';
 
@@ -192,6 +194,30 @@ class CloudflarePageListIntegrationTest extends Unit
         self::assertSame([$first['id'], $third['id'], $others], $this->cloudflare->ids(Setup::REWRITE));
         self::assertSame([$first['id'], $third['id']], $this->cloudflare->active(Setup::REWRITE));
         self::assertContains($page, $this->inRule());
+    }
+
+    /** A read replica still has a test as it was before it was saved, and a site connected that no longer is */
+    public function testWhereAReplicaIsAMomentBehind(): void
+    {
+        $page = $this->tested(['status' => Test::STATUS_COMPLETED]);
+        self::assertSame([], $this->listed());
+        $this->whileTheReplicaIsBehind(function () use ($page): void {
+            Db::update('{{%abtestcraft_tests}}', ['status' => Test::STATUS_DRAFT], ['id' => $this->testIds]);
+
+            self::assertSame(['example.com', null], $this->asker()->connect(self::HOST));
+
+            self::assertSame([$page], $this->ofMine(Connection::pages(self::HOST)['paths'] ?? []));
+            self::assertTrue(PageList::isCurrent(self::HOST));
+            Connection::setProblem(self::HOST, 'No room.');
+            self::assertSame('No room.', Connection::problem(self::HOST));
+        });
+        $this->whileTheReplicaIsBehind(function (): void {
+            Connection::end(self::HOST);
+
+            self::assertSame(['example.com', null], $this->asker()->removeRules(self::HOST));
+
+            self::assertSame([], $this->cloudflare->ids(Setup::REWRITE));
+        });
     }
 
     /**

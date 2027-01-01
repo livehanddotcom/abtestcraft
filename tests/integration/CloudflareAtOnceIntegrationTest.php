@@ -12,6 +12,7 @@ use livehand\abtestcraft\cloudflare\Setup;
 use livehand\abtestcraft\cloudflare\Status;
 use livehand\abtestcraft\tests\Support\CloudflareButtons;
 use livehand\abtestcraft\tests\Support\FakeCloudflare;
+use livehand\abtestcraft\tests\Support\ReplicaBehind;
 use Psr\Http\Message\RequestInterface;
 
 /**
@@ -21,6 +22,7 @@ use Psr\Http\Message\RequestInterface;
 class CloudflareAtOnceIntegrationTest extends Unit
 {
     use CloudflareButtons;
+    use ReplicaBehind;
 
     private const PHASES = [Setup::REWRITE, Setup::CACHE, Setup::HEADERS];
 
@@ -89,8 +91,10 @@ class CloudflareAtOnceIntegrationTest extends Unit
     /**
      * At any moment while the rules are added. Whoever also has them removed waits until that's done, and then there
      * are none left.
+     *
+     * @dataProvider waysToConnect
      */
-    public function testWhoeverDisconnectsWhileTheRulesAreAddedIsDisconnected(): void
+    public function testWhoeverDisconnectsWhileTheRulesAreAddedIsDisconnected(\Closure $connect): void
     {
         for ($at = 1; ; $at++) {
             $this->cloudflare = new FakeCloudflare();
@@ -101,12 +105,12 @@ class CloudflareAtOnceIntegrationTest extends Unit
                 }
             };
 
-            $said = $this->press('connect', FakeCloudflare::TOKEN);
+            $said = trim(\Closure::bind($connect, $this, self::class)());
 
             if ($asked < $at) {
                 break;
             }
-            self::assertSame(Status::OVERTAKEN, $said, "Request $at");
+            self::assertStringEndsWith(Status::OVERTAKEN, $said, "Request $at");
             self::assertNull(Connection::since(self::HOST), "Request $at");
             if ($at <= 2) {
                 self::assertSame([], $this->cloudflare->changes, 'Nobody had begun');
@@ -120,9 +124,22 @@ class CloudflareAtOnceIntegrationTest extends Unit
         }
 
         // (Once it took no more requests than that)
-        self::assertSame(self::CONNECTED, $said);
+        self::assertStringNotContainsString(Status::OVERTAKEN, $said);
         self::assertGreaterThan(12, $at);
         self::assertNotNull(Connection::since(self::HOST));
+    }
+
+    /** @return array<string, \Closure[]> */
+    public static function waysToConnect(): array
+    {
+        return [
+            'with the button' => [fn(): string => $this->press('connect', FakeCloudflare::TOKEN)],
+            'with the command' => [function (): string {
+                $this->haveInEnvironment(FakeCloudflare::TOKEN);
+
+                return $this->command('connect')[1];
+            }],
+        ];
     }
 
     /** ... and the other way round: the site is connected again before its rules are removed */
@@ -149,6 +166,16 @@ class CloudflareAtOnceIntegrationTest extends Unit
             self::assertNotNull(Connection::since(self::HOST));
             self::assertSame($rules, $this->cloudflare->rules);
         }
+    }
+
+    /** With a read replica, it can look as if somebody had: what was just written isn't there yet */
+    public function testNobodyHasDisconnectedItWhereAReplicaIsBehind(): void
+    {
+        $this->whileTheReplicaIsBehind(function (): void {
+            self::assertSame(self::CONNECTED, $this->press('connect', FakeCloudflare::TOKEN));
+            self::assertSame('Checked: Cloudflare works.', $this->press('check'));
+            self::assertSame(self::CONNECTED, $this->press('connect', FakeCloudflare::TOKEN), 'And again');
+        });
     }
 
     /** With a token in the environment that's done in the background, whenever a test was changed */

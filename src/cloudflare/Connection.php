@@ -8,6 +8,7 @@ use Craft;
 use craft\helpers\Json;
 use craft\web\Request;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\services\StateService;
 
 /**
  * Which of the site's hosts have their rules in Cloudflare. It's kept with the site's data and not in a setting, as
@@ -28,11 +29,13 @@ final class Connection
     public static function isOn(): bool
     {
         $request = Craft::$app->getRequest();
+        $plugin = ABTestCraft::getInstance();
 
+        // (For a visitor's page, any database will do: this isn't read())
         return $request instanceof Request
             && $request->getHeaders()->has('cf-ray')
-            && ABTestCraft::getInstance()->getSettings()->versionCache
-            && self::since(Address::host((string) $request->getHostInfo())) !== null;
+            && $plugin->getSettings()->versionCache
+            && self::isConnected($plugin->state->get(self::key(Address::host((string) $request->getHostInfo()))));
     }
 
     /** When a host was connected, or null if it isn't */
@@ -52,7 +55,7 @@ final class Connection
     public static function marks(array $hosts): array
     {
         $keys = array_combine($hosts, array_map(static fn(string $host) => self::key($host), $hosts));
-        $marks = ABTestCraft::getInstance()->state->getMany(array_values($keys));
+        $marks = self::read(static fn(StateService $state) => $state->getMany(array_values($keys)));
 
         return array_map(static fn(string $key) => $marks[$key] ?? null, $keys);
     }
@@ -95,7 +98,8 @@ final class Connection
      */
     public static function pages(string $host): ?array
     {
-        $pages = json_decode((string) ABTestCraft::getInstance()->state->get(self::key($host, self::PAGES_KEY)), true);
+        $key = self::key($host, self::PAGES_KEY);
+        $pages = json_decode((string) self::read(static fn(StateService $state) => $state->get($key)), true);
 
         return is_array($pages) ? $pages : null;
     }
@@ -114,7 +118,7 @@ final class Connection
     /** Why the list couldn't be put in when that was last tried (PageList::problem()) */
     public static function problem(string $host): ?string
     {
-        return ABTestCraft::getInstance()->state->get(self::key($host, self::PROBLEM_KEY));
+        return self::read(static fn(StateService $state) => $state->get(self::key($host, self::PROBLEM_KEY)));
     }
 
     public static function setProblem(string $host, ?string $problem): void
@@ -129,6 +133,19 @@ final class Connection
     {
         ABTestCraft::getInstance()->state->set(self::key($host), self::ENDED . bin2hex(random_bytes(8)));
         self::setPages($host, null);
+    }
+
+    /**
+     * From the primary database: what was written a moment ago counts, and read replicas (Craft's `replicas` setting)
+     * can still be without it
+     *
+     * @template T
+     * @param \Closure(StateService): T $read
+     * @return T
+     */
+    private static function read(\Closure $read): mixed
+    {
+        return Craft::$app->getDb()->usePrimary(static fn() => $read(ABTestCraft::getInstance()->state));
     }
 
     private static function isConnected(?string $mark): bool
