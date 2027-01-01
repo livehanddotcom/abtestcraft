@@ -64,6 +64,15 @@ final class AskingCode
     private const ASKING_ADDRESS = '/\bQUERY_STRING\b|(?:->|\.)\s*(?:getQ|q)ueryString\w*'
         . '|\brequest(?:\(\))?\s*(?:\??->|\.)\s*get\s*\(\s*(?:' . self::NAME . ')?/i';
 
+    /** Any variable of the server by a name that isn't written there: `getenv($name)` */
+    private const ANY_VARIABLE = '/\bgetenv\s*\(\s*[^"\'\s]/i';
+
+    /** ... and any header */
+    private const ANY_HEADER = ['server *', 'header *'];
+
+    /** Not a question: a package's file knows a name of the visitor's IP address (withIp()) */
+    private const NAMES_IP = 'names ip';
+
     private const CACHE_KEY = 'abtestcraft.askingCode.';
     private const REMEMBERED_FOR = 30 * 86400;
     private const HASH_BYTES = 6;
@@ -113,6 +122,29 @@ final class AskingCode
         return array_values(array_unique(array_filter($asked)));
     }
 
+    /** Whether a piece of PHP looks at headers by a name that isn't written there: in a list, or all of them */
+    public static function isByAnyName(string $code): bool
+    {
+        return array_intersect(self::ANY_HEADER, [...self::in($code), ...self::askingCraft($code)]) !== []
+            || preg_match(self::ANY_VARIABLE, $code) === 1;
+    }
+
+    /**
+     * Whoever goes through all headers, or a list of them, can mean the visitor's IP address, and the answer to such a
+     * question leaves that out (Traits). So it's a question of its own where some package knows what it's called. (The
+     * site's own files: UsedFiles::mentionIp().)
+     *
+     * @param string[] $questions All that were asked for a page
+     * @return string[]
+     */
+    public static function withIp(array $questions): array
+    {
+        $isForIp = in_array(self::NAMES_IP, $questions, true)
+            && array_intersect(self::ANY_HEADER, $questions) !== [];
+
+        return [...array_diff($questions, [self::NAMES_IP]), ...($isForIp ? ['ip'] : [])];
+    }
+
     /** @return string[] What a file asks */
     public static function inFile(string $file, string $code): array
     {
@@ -154,7 +186,8 @@ final class AskingCode
     }
 
     /**
-     * What the packages' files ask that this request used
+     * What the packages' files ask that this request used, and whether one of them knows a name of the visitor's IP
+     * address (withIp())
      *
      * @return string[]
      */
@@ -171,8 +204,13 @@ final class AskingCode
         ['files' => $searched, 'asked' => $asked] = is_array($known) ? $known : ['files' => '', 'asked' => []];
         $new = array_diff_key($files, array_flip(str_split($searched, self::HASH_BYTES)));
         foreach ($new as $hash => [$path, $file]) {
-            $questions = self::inFile($file, (string) @file_get_contents($file));
+            $code = (string) @file_get_contents($file);
+            $questions = self::inFile($file, $code);
             $ofAds = preg_match(self::NOT_ABOUT_ADS, $path) === 1 ? [] : self::ofAds($questions);
+            if (VisitorIp::isNamedIn($file, $code)) {
+                $isByAnyName = preg_match(self::ANY_VARIABLE, php_strip_whitespace($file)) === 1;
+                $questions[] = $isByAnyName ? 'ip' : self::NAMES_IP;
+            }
             if ($questions !== []) {
                 $asked[$hash] = [...$questions, ...$ofAds];
             }

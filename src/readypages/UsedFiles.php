@@ -31,20 +31,6 @@ final class UsedFiles
     /** ... or that start PHP's row of chance numbers: from today's date, say, for a tip that's the same for everyone */
     private const STARTS_CHANCE = '/\b(?:mt_)?srand\s*\(/i';
 
-    /** ... or for the visitor's IP address, without asking Craft for it (`$_SERVER['REMOTE_ADDR']`) */
-    private const IP_ADDRESS = '/(?:user|client|visitor|remote|real|connecting)[-_]?ip\b'
-        . '|(?:remote|user)_?(?:addr|host)\b|forwarded[-_]for\b|gethostbyaddr/i';
-
-    /**
-     * ... but not what only names it: where Craft is told which header a proxy puts it in, and which proxies to believe
-     * (`->ipHeaders(['CF-Connecting-IP'])`), and the names of settings (`'recordRemoteIp' => true`)
-     */
-    private const IP_SETTINGS = [
-        '/\b(?:ipHeaders|trustedHosts|secureHeaders)\b["\']?\s*\]?\s*(?:=>?|\()\s*'
-            . '(?:(\[(?:[^\[\]]++|(?1))*+\])|array\s*(\((?:[^()]++|(?2))*+\)))/i',
-        '/(["\'])[\w.-]+\1\s*=>/',
-    ];
-
     /** ... or that ask another server past the tools Craft and plugins use, or tell it of the visit */
     private const CALL = '/\b(?:curl_exec|curl_multi_exec|fsockopen|stream_socket_client|SoapClient)\b'
         . '|\bfile_get_contents\(\s*["\']https?:/i';
@@ -113,18 +99,15 @@ final class UsedFiles
 
     /**
      * Whether one of them mentions the visitor's IP address. Not what runs before Craft: there it's put right for a
-     * proxy, if anything.
+     * proxy, if anything. (Unless it goes through all headers: then nothing else would tell of it.)
      */
     public function mentionIp(): bool
     {
         $start = [realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')), Craft::getAlias('@root') . '/bootstrap.php'];
-        $files = preg_grep(self::IP_ADDRESS, array_diff_key($this->code(), array_flip(array_filter($start)))) ?: [];
-        foreach ($files as $file => $code) {
-            // (Only now without comments: that takes longer)
-            $code = str_ends_with($file, '.php')
-                ? php_strip_whitespace($file) ?: $code
-                : preg_replace('/\{#.*?#\}/s', '', $code) ?? $code;
-            if (preg_match(self::IP_ADDRESS, preg_replace(self::IP_SETTINGS, '', $code) ?? $code) === 1) {
+        $config = (string) realpath(Craft::$app->getConfig()->configDir);
+        foreach ($this->code() as $file => $code) {
+            $isLookedAt = !in_array($file, $start, true) || AskingCode::isByAnyName($code);
+            if ($isLookedAt && VisitorIp::isMentionedIn($file, $code, $config)) {
                 return true;
             }
         }

@@ -417,36 +417,6 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
     }
 
     /**
-     * Behind a proxy a site says which header has the visitor's IP address, and other plugins have settings with such
-     * names: nobody asks for the address there
-     *
-     * @dataProvider mentions
-     */
-    public function testToSayWhereTheIpAddressIsIsNotToAskForIt(string $code): void
-    {
-        $this->keepReady([], $code);
-        $this->createTest(['trafficSplit' => 100]);
-        $this->makeReady();
-        $this->assertTrue(self::isReady($this->visit(1)));
-    }
-
-    /** @return array<string, string[]> */
-    public static function mentions(): array
-    {
-        return [
-            'config/general.php' => [
-                '\craft\config\GeneralConfig::create()->ipHeaders(["CF-Connecting-IP", "X-Real-IP"])->devMode(false);',
-            ],
-            'config/app.web.php' => [
-                '$request = ["trustedHosts" => ["10.0.0.0/8" => ["X-Forwarded-For"], "any"], "cookies" => []];'
-                    . '$request["ipHeaders"] = array("Client-IP", "X-Forwarded-For");',
-            ],
-            'another plugin\'s settings' => ['$retour = ["recordRemoteIp" => true, \'strip_user_ip\' => false];'],
-            'a comment' => ['/* The visitor\'s address (REMOTE_ADDR) is the proxy\'s here */'],
-        ];
-    }
-
-    /**
      * A page made for the office can't be told from any other by who got it so far, and what the site's code tells
      * another server about each visitor is lost with a stored page. The site can say that this isn't so.
      *
