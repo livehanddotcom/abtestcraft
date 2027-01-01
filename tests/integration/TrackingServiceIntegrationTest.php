@@ -547,10 +547,6 @@ class TrackingServiceIntegrationTest extends Unit
     }
 
     /**
-     * Slots are removed with the test (FK cascade), so nothing is left behind.
-     * One conversion claims two slots: its goal type and '*' (any goal).
-     */
-    /**
      * Their browser put them in the test, on a copy of the page from Cloudflare, and its report hasn't arrived: what
      * they do counts by their cookies. Not in a test that's over, nor in a queue job, which is about somebody else.
      */
@@ -576,6 +572,43 @@ class TrackingServiceIntegrationTest extends Unit
         }
     }
 
+    /** If they can't be counted either (R16-L2), nobody was missed yet: that's said when they are */
+    public function testWhoeverCantBeCountedYetIsMissedOnce(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $plugin->tests->getTestById((int) $this->createTestRecord()->id);
+        [$cookie, $value] = $plugin->assignment->cookieOf($test, 'variant');
+        // (Anybody can send a cookie that arrives as a list)
+        $sent = ['_abtestcraft_vid' => StringHelper::UUID(), $cookie => $value, '_abtestcraft_1_list' => ['a.new']];
+        $counts = static function () use ($plugin, $test, $sent): array {
+            $tests = $plugin->assignment->findTests($sent['_abtestcraft_vid']);
+            $stats = $plugin->stats->getSummaryStats($test);
+
+            return [count($tests), $stats['visitors']['variant'], $stats['missedVisitors']['variant']];
+        };
+        $tracking = $plugin->tracking;
+        $_COOKIE = $sent + $_COOKIE;
+        try {
+            $plugin->set('tracking', new class extends TrackingService {
+                public function recordNewVisitor(Test $test, string $variant): bool
+                {
+                    return false;
+                }
+            });
+            $this->assertSame([0, 0, 0], $counts());
+            $plugin->set('tracking', $tracking);
+            $this->assertSame([1, 1, 1], $counts());
+            $this->assertSame([1, 1, 1], $counts());
+        } finally {
+            $plugin->set('tracking', $tracking);
+            $_COOKIE = array_diff_key($_COOKIE, $sent);
+        }
+    }
+
+    /**
+     * Slots are removed with the test (FK cascade), so nothing is left behind.
+     * One conversion claims two slots: its goal type and '*' (any goal).
+     */
     public function testVisitorGoalSlotsAreDeletedWithTest(): void
     {
         $this->convertSequence(Settings::COUNTING_PER_GOAL_TYPE, ['phone']);

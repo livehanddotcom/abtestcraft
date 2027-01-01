@@ -291,7 +291,8 @@ class AssignmentService extends Component
      * made them a known visitor who was never counted, and their purchases counted against too few visitors (R16-L2).
      *
      * @param array<string, string> $groups
-     * @param bool $wasMissed Whether they weren't counted when they came (TrackingService::recordMissedVisitor())
+     * @param bool $wasMissed Whether they weren't counted when they came (TrackingService::recordMissedVisitor()).
+     *     They saw the page then, so it doesn't matter whether they're shown this one.
      */
     private function countNewVisitor(
         Test $test,
@@ -300,8 +301,8 @@ class AssignmentService extends Component
         array $groups,
         bool $wasMissed = false,
     ): void {
-        if ($this->countLater) {
-            $this->uncounted[] = [$test, $record, $variant, $groups, $wasMissed];
+        if ($this->countLater && !$wasMissed) {
+            $this->uncounted[] = [$test, $record, $variant, $groups];
             return;
         }
         $tracking = ABTestCraft::getInstance()->tracking;
@@ -317,7 +318,7 @@ class AssignmentService extends Component
 
     private bool $countLater = false;
 
-    /** @var array<array{0: Test, 1: VisitorRecord, 2: string, 3: array<string, string>, 4: bool}> */
+    /** @var array<array{0: Test, 1: VisitorRecord, 2: string, 3: array<string, string>}> */
     private array $uncounted = [];
 
     /**

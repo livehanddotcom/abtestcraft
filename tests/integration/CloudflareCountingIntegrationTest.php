@@ -514,9 +514,52 @@ final class CloudflareCountingIntegrationTest extends Unit
         $this->assertSame(['control' => 0, 'variant' => 1], $this->missed());
         $this->assertSame($this->cookieFor($this->test, 'variant'), $page['newCookies'][$cookie], 'This server’s');
         $this->assertSame($cookies['_abtestcraft_vid'], $page['cookies']['_abtestcraft_vid']);
-        $this->visit(1, $page['cookies'], headers: [self::RAY]);
+        $page = $this->visit(1, $page['cookies'], headers: [self::RAY]);
         $this->assertSame([$before[0] + 1, $before[1] + 2], $this->counted());
         $this->assertSame(['control' => 0, 'variant' => 1], $this->missed());
+
+        // Someone else's browser still has the name of a copy for people who come back, from before they were new again:
+        // that copy's report can be the first that's known of them
+        $name = $this->reportMark($this->mark($page), $page['cookies'])['newCookies'][self::COOKIE];
+        $path = self::PAGE . '?__abtc=' . explode('~', $name)[1];
+        $copy = $this->visit(1, $page['cookies'], $path, headers: [self::RAY]);
+        $this->assertIsCopy($copy);
+        $this->reportMark($this->mark($copy), $this->cookiesFrom($this->open(2, 2)));
+        $this->assertSame($before[0] + 2, $this->counted()[0]);
+        $this->assertSame(['control' => 0, 'variant' => 2], $this->missed());
+    }
+
+    /**
+     * R58-C3-3: nobody is counted for a page that sends them elsewhere. But they saw the one before, and were never
+     * counted at all, whatever they did later.
+     *
+     * @dataProvider waysToBeTurnedAway
+     */
+    public function testWhoeverIsTurnedAwayTheNextTimeIsCountedIfTheirReportWasLost(string $gate, int $status): void
+    {
+        $this->haveCopies();
+        $before = $this->counted();
+
+        $cookies = $this->cookiesFrom($this->open(1, 2));
+        $away = $this->visit(1, $cookies, self::PAGE . "?gate=$gate", headers: [self::RAY]);
+
+        $this->assertSame($status, $away['status']);
+        $this->assertSame([$before[0] + 1, $before[1]], $this->counted(), 'A visitor, and no view');
+        $this->assertSame(['control' => 0, 'variant' => 1], $this->missed());
+        $call = ['testHandle' => $this->test->handle, 'conversionType' => Goal::TYPE_PHONE];
+        $this->post('/actions/abtestcraft/track/convert', $call, $away['cookies']);
+        $this->assertSame(1, $this->convertedVisitors($this->test, Goal::TYPE_PHONE));
+        $this->assertSame([$before[0] + 1, $before[1]], $this->counted());
+    }
+
+    /** @return array<string, array{string, int}> */
+    public static function waysToBeTurnedAway(): array
+    {
+        return [
+            'sent to another page' => ['redirect', 302],
+            'asked to log in' => ['login', 302],
+            'told that there is no such page' => ['404', 404],
+        ];
     }
 
     /** @return array<string, int> Of each version's visitors, those who were missed when they came */
