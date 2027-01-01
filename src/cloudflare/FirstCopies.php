@@ -140,7 +140,8 @@ final class FirstCopies extends Component
     /** Why people who are new can't get copies of the page at this address, or null if they can */
     private static function obstacleAt(string $address, Test $test): ?string
     {
-        return self::obstacle($test) ?? ABTestCraft::getInstance()->cloudflareCheck->obstacleForNew($address);
+        return self::obstacle($test) ?? ABTestCraft::getInstance()->cloudflareCheck
+            ->obstacleForNew($address, ReadyPagesService::versionsOf($test));
     }
 
     /**
@@ -181,8 +182,9 @@ final class FirstCopies extends Component
     }
 
     /**
-     * A page for someone new with the script that puts them in the test. Null if it has no room for that, browsers
-     * don't run it, or none of them says so any more: this server counts everyone who's new then, in every version.
+     * A page for someone new with the script that puts them in the test. Null if it has no room for that, its policy
+     * doesn't allow it, or no browser has reported this version lately: this server counts everyone who's new then, in
+     * every version.
      *
      * @param array<string, mixed> $page See JoinScript::putIn()
      * @param string[] $policies What the response has of a Content-Security-Policy, unless the page has its own
@@ -200,9 +202,10 @@ final class FirstCopies extends Component
         if ($address === null) {
             return null;
         }
+        $policies = $page['headers']['content-security-policy'] ?? $policies;
         $isReported = ($page['join'] ?? null) !== null
-            && JoinScript::canRunIn($page['html'], $page['headers']['content-security-policy'] ?? $policies)
-            && ABTestCraft::getInstance()->cloudflareCheck->expectReport($address);
+            && PagePolicy::allowsReports($page['html'], $policies, $address)
+            && ABTestCraft::getInstance()->cloudflareCheck->expectReport($address, $label);
         if (!$isReported) {
             GivenCopies::forget($address);
 

@@ -6,7 +6,6 @@ namespace livehand\abtestcraft\tests\unit;
 
 use Codeception\Test\Unit;
 use livehand\abtestcraft\cloudflare\FirstVisit;
-use livehand\abtestcraft\cloudflare\JoinScript;
 use livehand\abtestcraft\cloudflare\NewVisitorRules;
 use livehand\abtestcraft\cloudflare\OwnScript;
 use livehand\abtestcraft\readypages\KnownNames;
@@ -134,36 +133,6 @@ final class CloudflareFirstVisitTest extends Unit
         ] as $why => $html) {
             $this->assertNull($in($html), $why);
         }
-    }
-
-    /** @dataProvider policies */
-    public function testWhetherTheScriptMayRun(bool $isAllowed, array $policies, string $html = ''): void
-    {
-        $this->assertSame($isAllowed, JoinScript::canRunIn("<html><head>$html</head></html>", $policies));
-    }
-
-    public static function policies(): array
-    {
-        $meta = static fn(string $policy) => "<meta http-equiv=\"Content-Security-Policy\" content=\"$policy\">";
-
-        return [
-            'none' => [true, []],
-            'about something else' => [true, ["frame-ancestors 'self'; upgrade-insecure-requests"]],
-            'scripts in the page are allowed' => [true, ["default-src 'self'; script-src 'self' 'unsafe-inline'"]],
-            'by default' => [true, ["default-src 'self' 'unsafe-inline'"]],
-            'only the site’s files' => [false, ["script-src 'self'"]],
-            'by default, only those' => [false, ["default-src https:"]],
-            'another rule for elements' => [false, ["script-src 'unsafe-inline'; script-src-elem 'self'"]],
-            'a nonce, which goes before' => [false, ["script-src 'unsafe-inline' 'nonce-abc123'"]],
-            'a hash, too' => [false, ["Script-Src 'unsafe-inline' 'sha256-abc='"]],
-            'trust passed on' => [false, ["script-src 'unsafe-inline' 'strict-dynamic'"]],
-            'two of them: both count' => [false, ["script-src 'unsafe-inline'", "script-src 'self'"]],
-            'two in one header' => [false, ["script-src 'unsafe-inline', default-src 'none'"]],
-            'the first of two rules alike counts' => [true, ["script-src 'unsafe-inline'; script-src 'self'"]],
-            'in the page' => [false, [], $meta('script-src &#039;self&#039;')],
-            'in the page, and allowed' => [true, [], $meta("script-src 'unsafe-inline'")],
-            'in the page, in a way that can’t be read' => [true, [], '<meta http-equiv=content-security-policy>'],
-        ];
     }
 
     private function visit(int $number): FirstVisit

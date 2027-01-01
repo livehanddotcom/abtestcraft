@@ -10,6 +10,7 @@ use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\cloudflare\JoinScript;
 use livehand\abtestcraft\cloudflare\Mark;
 use livehand\abtestcraft\cloudflare\Names;
+use livehand\abtestcraft\cloudflare\PagePolicy;
 use livehand\abtestcraft\helpers\EarlyEnd;
 use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\helpers\ShoppingCart;
@@ -118,9 +119,10 @@ final class PageLearner
                 'isChanged' => $isChanged,
                 'mark' => Mark::placeIn($page['html']),
                 'join' => JoinScript::placeIn($page['html']),
-                'isBlocked' => !JoinScript::canRunIn(
+                'isBlocked' => !PagePolicy::allowsReports(
                     $page['html'],
                     $this->watch->after?->policies(isEnforced: true) ?? [],
+                    $this->view->address,
                 ),
             ],
             $same,

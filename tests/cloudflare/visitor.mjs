@@ -119,10 +119,16 @@ export class Visitor {
       get cookie() { return visitor.cookies(page.path.split('?')[0]).filter(c => !c.httpOnly).map(c => `${c.name}=${c.value}`).join('; '); },
       set cookie(line) { visitor.keep(line, { isScript: true }); },
     };
-    const fetch = (path, options) => (answer = this.ask(path, { ...options, headers: { 'sec-fetch-dest': 'empty', accept: '*/*' } })
-      .then(({ response, text }) => ({ status: response.status, json: async () => JSON.parse(text) })));
+    const own = new URL(this.base + page.path);
+    const fetch = (address, options) => {
+      const to = new URL(address, own);
+      if (to.origin !== own.origin) throw new Error(`It reports to ${to.origin}`);
+      answer = this.ask(to.pathname + to.search, { ...options, headers: { 'sec-fetch-dest': 'empty', accept: '*/*' } })
+        .then(({ response, text }) => ({ status: response.status, json: async () => JSON.parse(text) }));
+      return answer;
+    };
     const window = { fetch, crypto };
-    vm.runInNewContext(page.joins, { window, document, fetch, crypto, FormData, location: new URL(this.base + page.path) });
+    vm.runInNewContext(page.joins, { window, document, fetch, crypto, FormData, location: own });
     const sent = await answer;
     return sent && { status: sent.status, ...await sent.json() };
   }

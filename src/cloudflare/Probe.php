@@ -28,7 +28,7 @@ final class Probe
     /** What was added to its address doesn't get to the site */
     public const QUERY_LOST = 'query-lost';
 
-    /** Browsers don't run the script that a new visitor's copy needs */
+    /** Browsers don't run the script that a new visitor's copy needs, or don't let it report to the site */
     public const POLICY = 'policy';
 
     /** What it adds to the address as an ad would: one of NewVisitorRules::AD_PARAMS */
@@ -129,7 +129,8 @@ final class Probe
             if ($answer->getStatusCode() !== 200 || ($asked === null && !self::isFromCache($answer))) {
                 return $this->withoutAnswer($answer, $asked);
             }
-            if (!JoinScript::canRunIn((string) $answer->getBody(), $answer->getHeader('Content-Security-Policy'))) {
+            $policies = $answer->getHeader('Content-Security-Policy');
+            if (!PagePolicy::allowsReports((string) $answer->getBody(), $policies, $this->address)) {
                 return self::POLICY;
             }
             if ($asked === null) {

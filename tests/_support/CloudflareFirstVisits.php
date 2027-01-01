@@ -76,7 +76,15 @@ trait CloudflareFirstVisits
         Connection::begin(Address::host($this->baseUrl));
         $this->check(Probe::PASSED, Probe::PASSED);
         $this->visitorsCome($versions);
-        ABTestCraft::getInstance()->cloudflareCheck->refresh($this->baseUrl . self::PAGE);
+        $this->browsersReport(...$versions);
+    }
+
+    /** The page was reported in these versions: nobody new gets a copy before */
+    private function browsersReport(string ...$versions): void
+    {
+        foreach ($versions as $version) {
+            ABTestCraft::getInstance()->cloudflareCheck->refresh($this->baseUrl . self::PAGE, $version);
+        }
     }
 
     /**

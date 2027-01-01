@@ -164,14 +164,14 @@ final class Status
                 . 'there, or something after it removes the header ' . NewVisitorRules::QUERY_HEADER,
             'kept-for-new' => 'Cloudflare keeps pages that are only for one of them. A cache rule or page rule there '
                 . 'ignores the site’s cache-control header',
-            Probe::POLICY => 'the page’s Content-Security-Policy doesn’t let a script run that’s written in the '
-                . 'page, and their copy needs one',
+            Probe::POLICY => 'the page’s Content-Security-Policy doesn’t let a script that’s written in the page '
+                . 'run and report to this site (script-src and connect-src), and their copy needs one',
             'challenged' => 'Cloudflare or a firewall stopped the check for them, most likely as a bot',
             default => 'the check for them didn’t get the page',
         };
     }
 
-    /** Why a version of a page has no copies (Names::obstacles(), Names::obstacleForNew()) */
+    /** Why a version of a page has no copies (Names::obstacles(), Names::obstacleForNew(), Check::unreported()) */
     public static function why(string $obstacle): string
     {
         $isMadeHere = ', and only this server can make one for each visitor';
@@ -187,8 +187,9 @@ final class Status
             Names::FREEFORM => "there’s a Freeform form on it$isMadeHere",
             Names::FORMIE => "there’s a Formie form on it$isMadeHere",
             Names::NONCE => "its scripts have a nonce for the Content-Security-Policy$isMadeHere",
-            Names::POLICY => 'its Content-Security-Policy doesn’t let a script run that’s written in the page, and a '
-                . 'copy needs one',
+            Names::POLICY => 'its Content-Security-Policy doesn’t let a script that’s written in the page run and '
+                . 'report to this site (script-src and connect-src), and a copy needs one',
+            Check::UNREPORTED => 'no visitor’s browser has reported it lately',
             default => 'there’s a security token of each visitor’s own in it, like a form’s (from Craft 5.1 on, the '
                 . 'setting asyncCsrfInputs has a script load that)',
         };

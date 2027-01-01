@@ -134,7 +134,7 @@ final class Copies extends Component
         if ($address === null || !$plugin->cloudflareCheck->hasPassed($address)) {
             return false;
         }
-        $page = (new Mark(Mark::COPY, "$test->id.$label.$this->asked", $address))->putIn($page);
+        $page = (new Mark(Mark::COPY, (int) $test->id, $label, (string) $this->asked, $address))->putIn($page);
         (new Copy($page, $view->before, $left))->putIn($response);
 
         return true;
@@ -156,7 +156,8 @@ final class Copies extends Component
 
             return $address === null
                 ? $page
-                : (new Mark(Mark::NEXT, $name ?? Mark::NO_COPY, $address))->putIn($page, self::visitorId());
+                : (new Mark(Mark::NEXT, (int) $test->id, $label, $name ?? Mark::NO_COPY, $address))
+                    ->putIn($page, self::visitorId());
         } catch (\Throwable $e) {
             FailOpen::log('Finding a visitor\'s copy at Cloudflare', $e);
 
@@ -230,18 +231,19 @@ final class Copies extends Component
         }
         $isRight = $mark->kind === Mark::NEXT || $this->copyShown($mark, $isView);
         // (After that, which can doubt the check. A page that's always there needs it every day too.)
-        $hasPassed = Connection::isOn() && ABTestCraft::getInstance()->cloudflareCheck->refresh($mark->address);
+        $hasPassed = Connection::isOn()
+            && ABTestCraft::getInstance()->cloudflareCheck->refresh($mark->address, $mark->label);
         if ($mark->kind === Mark::COPY) {
             if (!$isRight || !$hasPassed) {
                 $this->take($mark->address);
             }
-        } elseif ($mark->kind === Mark::NEXT && $mark->what !== Mark::NO_COPY && $hasPassed) {
+        } elseif ($mark->kind === Mark::NEXT && $mark->copy !== Mark::NO_COPY && $hasPassed) {
             $path = Address::path($mark->address);
             // (No longer than the cookies that say who they are, which were renewed with the page)
             $days = min(self::REMEMBERED, max(1, ABTestCraft::getInstance()->getSettings()->cookieDuration));
-            $this->sendCookie($path, Rules::shape($path) . "~$mark->what~", time() + $days * 86400);
+            $this->sendCookie($path, Rules::shape($path) . "~$mark->copy~", time() + $days * 86400);
             // (If they've just asked for it, it was they who got the page from here that was counted)
-            Craft::$app->getCache()->delete(self::countedKey($mark->what));
+            Craft::$app->getCache()->delete(self::countedKey($mark->copy));
         }
     }
 
@@ -304,10 +306,9 @@ final class Copies extends Component
      */
     private function copyShown(Mark $mark, bool $isView): bool
     {
-        [$testId, $label, $copy] = explode('.', $mark->what) + ['', '', ''];
-        $isFirst = $mark->kind === Mark::FIRST;
+        [$label, $isFirst] = [$mark->label, $mark->kind === Mark::FIRST];
         $plugin = ABTestCraft::getInstance();
-        $test = $plugin->tests->getTestById((int) $testId);
+        $test = $plugin->tests->getTestById($mark->testId);
         if (!$test?->isRunning() || !$test->isVersionActive($label)) {
             return false;
         }
@@ -320,13 +321,13 @@ final class Copies extends Component
 
             return false;
         }
-        $isCurrent = !$isFirst && self::isCurrent($mark->address, $test, $label, $copy);
+        $isCurrent = !$isFirst && self::isCurrent($mark->address, $test, $label, $mark->copy);
         if ($isView) {
             // (If it's current, they keep its name: the next request with it is another view)
-            if ($isFirst || !self::isSameView($copy, self::BROWSER, isLast: $isCurrent)) {
+            if ($isFirst || !self::isSameView($mark->copy, self::BROWSER, isLast: $isCurrent)) {
                 $plugin->tracking->recordImpression($test, $label);
             }
-            if ($copy !== Mark::FROM_HERE) {
+            if ($mark->copy !== Mark::FROM_HERE) {
                 Craft::$app->getCache()->set(self::VIEWS . date('Ymd'), $this->viewsToday() + 1, 2 * 86400);
             }
         }

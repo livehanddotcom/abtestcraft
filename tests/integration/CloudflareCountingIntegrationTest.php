@@ -164,7 +164,9 @@ final class CloudflareCountingIntegrationTest extends Unit
         $this->assertTrue(ABTestCraft::getInstance()->cascade->doRebuildDescendants($this->test));
         Connection::begin(Address::host($this->baseUrl));
         $this->check(Probe::PASSED, Probe::PASSED, path: $path);
-        ABTestCraft::getInstance()->cloudflareCheck->refresh($this->baseUrl . $path);
+        foreach (array_keys(self::NUMBERS) as $version) {
+            ABTestCraft::getInstance()->cloudflareCheck->refresh($this->baseUrl . $path, $version);
+        }
         // (As if Cloudflare had a copy: no page of this one is ready)
         $copies = GivenCopies::KEY . sha1($this->baseUrl . $path);
         ABTestCraft::getInstance()->state->set($copies, (string) ($this->now() + 600));
@@ -241,6 +243,10 @@ final class CloudflareCountingIntegrationTest extends Unit
             'a policy in the page' => [
                 '<meta http-equiv="Content-Security-Policy" content="script-src https:">',
             ],
+            // (Their browsers put them in the test, and can't say so)
+            'a policy that lets the script run, but not report' => [
+                '{% header "Content-Security-Policy: script-src \'unsafe-inline\'; connect-src https://api.example.com" %}',
+            ],
             'something for phones' => ["{{ craft.app.request.isMobileBrowser() ? 'Call us' }}"],
         ];
     }
@@ -303,20 +309,28 @@ final class CloudflareCountingIntegrationTest extends Unit
     public function testTheServerCountsThemOnceTheirBrowserCant(string $what): void
     {
         $this->haveCopies(code: <<<'PHP'
-            if (Craft::$app->getCache()->get('abtestcraft.test.policy')) {
-                Craft::$app->getResponse()->getHeaders()->set('Content-Security-Policy', "script-src 'self'");
+            $policy = Craft::$app->getCache()->get('abtestcraft.test.policy');
+            if ($policy) {
+                Craft::$app->getResponse()->getHeaders()->set('Content-Security-Policy', $policy);
             }
             PHP);
         $this->assertIsCopy($this->open(1, 2));
         $this->assertIsCopy($this->open(2, 0), 'control');
         $cache = Craft::$app->getCache();
         $script = ABTestCraft::getInstance()->pageVisits->getQueueScript();
+        $silence = [10, $this->now() - 61];
         match ($what) {
             'a version has no room for the script' => $this->addToPage(
                 "{% if entry.slug == 'variant-page' %}{% verbatim %}$script{% endverbatim %}{% endif %}",
             ),
-            'the site has a policy since' => $cache->set('abtestcraft.test.policy', true, 300),
-            'nobody’s browser reports the page' => $cache->set($this->checksKey('silent'), [30, $this->now() - 61], 300),
+            'the site has a policy since' => $cache->set('abtestcraft.test.policy', "script-src 'self'", 300),
+            'the site says since where scripts can send to' =>
+                $cache->set('abtestcraft.test.policy', "connect-src https://api.example.com", 300),
+            'nobody’s browser reports the page' => array_map(
+                fn(string $version) => $cache->set($this->checksKey("silent.$version"), $silence, 300),
+                array_keys(self::NUMBERS),
+            ),
+            'nobody’s browser reports one version' => $cache->set($this->checksKey('silent.variant'), $silence, 300),
         };
         $before = $this->counted();
         try {
@@ -332,7 +346,9 @@ final class CloudflareCountingIntegrationTest extends Unit
     public static function whatChanged(): array
     {
         $all = [
-            'a version has no room for the script', 'the site has a policy since', 'nobody’s browser reports the page',
+            'a version has no room for the script', 'the site has a policy since',
+            'the site says since where scripts can send to', 'nobody’s browser reports the page',
+            'nobody’s browser reports one version',
         ];
 
         return array_combine($all, array_map(static fn(string $what) => [$what], $all));
@@ -342,25 +358,55 @@ final class CloudflareCountingIntegrationTest extends Unit
     public function testAPageHasCopiesForAsLongAsBrowsersReportIt(): void
     {
         $this->haveCopies();
-        $silent = $this->checksKey('silent');
+        $silent = $this->checksKey('silent.variant');
         $cache = Craft::$app->getCache();
         $copy = $this->open(1, 2);
-        $this->open(2, 0);
-        $this->assertSame(2, $cache->get($silent)[0]);
+        $this->open(2, 2);
+        $this->open(3, 0);
+        $this->assertSame([2, 1], [$cache->get($silent)[0], $cache->get($this->checksKey('silent.control'))[0]]);
         $this->join($copy);
         $this->assertFalse($cache->get($silent));
 
-        // Thirty within a minute can all be on their way
-        $cache->set($silent, [30, $this->now() - 30], 300);
+        // Within a minute, all of them can be on their way
+        $cache->set($silent, [10, $this->now() - 30], 300);
         $this->assertIsCopy($this->open(1, 2));
-        $cache->set($silent, [30, $this->now() - 61], 300);
+        $cache->set($silent, [10, $this->now() - 61], 300);
         $this->checksQueued(isTaken: true);
         $this->assertFalse(self::isCopy($this->open(1, 2)));
         $this->assertSame(1, $this->checksQueued(isTaken: true), 'It says why');
         $this->assertFalse(self::isCopy($this->open(1, 2)));
 
-        ABTestCraft::getInstance()->cloudflareCheck->refresh($this->baseUrl . self::PAGE);
+        $this->browsersReport('variant');
         $this->assertIsCopy($this->open(1, 2));
+    }
+
+    /**
+     * Something in one version stops its reports (here they get lost), while browsers report the other one all the
+     * time. It may not seem to have fewer visitors: of those, the ones who reach a goal are found by their cookies.
+     */
+    public function testOneVersionsReportsSayNothingAboutTheOthers(): void
+    {
+        $this->haveCopies();
+        $before = $this->dailyVisitors($this->test);
+        $unreported = 0;
+        for ($i = 0; $i < 20; $i++) {
+            $this->later($i % 2 === 1 ? 15 : 0);
+            foreach (self::NUMBERS as $version => $numbers) {
+                $page = $this->open(200 + $i, $numbers[$i % 2]);
+                $isJoining = str_contains($page['body'], self::JOINS);
+                if ($isJoining && $version === 'control') {
+                    $this->assertTrue($this->join($page)['json']['success']);
+                }
+                $unreported += $isJoining && $version === 'variant' ? 1 : 0;
+            }
+        }
+        $after = $this->dailyVisitors($this->test);
+        $this->assertSame(10, $unreported, 'From then on, this server counts both');
+        $this->assertSame([20, 20 - $unreported], [
+            $after['control'] - $before['control'], $after['variant'] - $before['variant'],
+        ]);
+        $why = 'New ones get it from this server, because of Variant: no visitor’s browser has reported it lately';
+        $this->assertStringContainsString($why, $this->getHelp());
     }
 
     /** Craft's cache is each server's own, often, and "Clear caches" and deployments empty it */

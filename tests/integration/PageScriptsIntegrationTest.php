@@ -138,11 +138,12 @@ class PageScriptsIntegrationTest extends Unit
             $result['cookies']['_abtestcraft_vid'],
         );
         $this->assertSame(['/one', '/two'], $result['reports'], 'Once: the script at the end goes on with the answer');
+        $this->assertStringStartsWith('https://www.example.com/', $result['sentTo'][0], 'Whatever <base> the page has');
         $this->assertCount(1, $result['marks']);
         [$mark, $isView] = $result['marks'][0];
         $mark = Mark::read($mark, '');
-        $this->assertSame([Mark::FIRST, '7.variant', 'https://www.example.com/one', true], [
-            $mark?->kind, $mark?->what, $mark?->address, $isView,
+        $this->assertSame([Mark::FIRST, 7, 'variant', '', 'https://www.example.com/one', true], [
+            $mark?->kind, $mark?->testId, $mark?->label, $mark?->copy, $mark?->address, $isView,
         ]);
         $this->assertSame(['one: custom', 'two: custom'], $result['conversions']);
     }

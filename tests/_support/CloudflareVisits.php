@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\tests\Support;
 
 use Craft;
+use craft\elements\User;
 use craft\helpers\App;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\cloudflare\Address;
@@ -30,8 +31,16 @@ trait CloudflareVisits
 
     private Test $test;
 
+    private ?User $admin = null;
+
+    /** @var array<string, string> The admin's */
+    private array $session = [];
+
     protected function _after(): void
     {
+        if ($this->admin !== null) {
+            Craft::$app->getElements()->deleteElement($this->admin, true);
+        }
         if (isset($this->baseUrl)) {
             Connection::end(Address::host($this->baseUrl));
             ABTestCraft::getInstance()->cloudflareCheck->forget();
@@ -84,6 +93,33 @@ trait CloudflareVisits
         } finally {
             $general->securityKey = $was;
         }
+    }
+
+    /** @param string[] $headers */
+    private function inControlPanel(string $path, string $accept, array $headers = []): array
+    {
+        if ($this->admin === null) {
+            [$this->session, $this->admin] = $this->editorSession();
+        }
+        $headers = ["Accept: $accept", ...$headers];
+        $response = $this->request('GET', "/admin/$path", [], $this->session, self::BROWSER, $headers);
+        $this->assertSame(200, $response['status'], substr($response['body'], 0, 500));
+
+        return $response;
+    }
+
+    /**
+     * What "Get help" says about ready pages
+     *
+     * @param string[] $headers
+     */
+    private function getHelp(string $which = 'full', array $headers = []): string
+    {
+        $page = $this->inControlPanel('actions/abtestcraft/tests/diagnostics', 'application/json', $headers);
+        $text = $page['json'][$which];
+        $this->assertSame(1, preg_match('/^## Ready pages\n(.*?)\n\n/ms', $text, $found), $text);
+
+        return $found[1];
     }
 
     private function checksKey(string $what): string

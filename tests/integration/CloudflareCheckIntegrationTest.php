@@ -33,6 +33,9 @@ class CloudflareCheckIntegrationTest extends Unit
 
     private const HOST = 'www.example.com';
 
+    /** Those of the page's test */
+    private const VERSIONS = ['control', 'variant'];
+
     private Check $check;
     private Cache $cache;
     private Transaction $transaction;
@@ -55,6 +58,19 @@ class CloudflareCheckIntegrationTest extends Unit
         CloudflareClock::$later = 0;
         Craft::$app->set('cache', $this->cache);
         $this->transaction->rollBack();
+    }
+
+    /** Visitors' browsers report each version of a page */
+    private function report(string $page = self::PAGE): void
+    {
+        foreach (self::VERSIONS as $version) {
+            $this->check->refresh($page, $version);
+        }
+    }
+
+    private function obstacle(string $page = self::PAGE): ?string
+    {
+        return $this->check->obstacleForNew($page, self::VERSIONS);
     }
 
     /** @dataProvider zones */
@@ -110,12 +126,12 @@ class CloudflareCheckIntegrationTest extends Unit
     {
         $zone = $this->zone($faults);
         // Its visitors' browsers report the page
-        $this->check->refresh(self::PAGE);
+        $this->report();
 
         self::assertSame(Probe::PASSED, $this->check->run(self::PAGE), 'Those who come back get their copies');
 
         self::assertSame($expected, $this->check->last(self::PAGE)['forNew']);
-        self::assertSame($expected === Probe::PASSED ? null : $expected, $this->check->obstacleForNew(self::PAGE));
+        self::assertSame($expected === Probe::PASSED ? null : $expected, $this->obstacle());
         self::assertLessThanOrEqual(5, $zone->askedAsNew);
         self::assertSame($expected === Probe::PASSED ? [0, 1] : [], $zone->versionsOpened);
         if ($expected !== Probe::PASSED) {
@@ -144,22 +160,76 @@ class CloudflareCheckIntegrationTest extends Unit
     public function testNobodyNewGetsACopyOfAPageThatWasNeverReported(): void
     {
         $this->check->run(self::PAGE);
-        self::assertSame(Check::UNREPORTED, $this->check->obstacleForNew(self::PAGE));
-        self::assertSame(Check::UNCHECKED, $this->check->obstacleForNew(self::OTHER_PAGE));
+        self::assertSame(Check::UNREPORTED, $this->obstacle());
+        self::assertSame(Check::UNCHECKED, $this->obstacle(self::OTHER_PAGE));
 
-        $this->check->refresh(self::PAGE);
-        self::assertNull($this->check->obstacleForNew(self::PAGE));
+        $this->report();
+        self::assertNull($this->obstacle());
 
         // With the next check there, but no report any more
         CloudflareClock::$later = 86400;
         $this->check->run(self::PAGE);
-        self::assertNull($this->check->obstacleForNew(self::PAGE));
+        self::assertNull($this->obstacle());
         CloudflareClock::$later = 2 * 86400 + 60;
-        self::assertSame(Check::UNREPORTED, $this->check->obstacleForNew(self::PAGE));
+        self::assertSame(Check::UNREPORTED, $this->obstacle());
         $this->check->run(self::PAGE);
-        self::assertSame(Check::UNREPORTED, $this->check->obstacleForNew(self::PAGE));
+        self::assertSame(Check::UNREPORTED, $this->obstacle());
         CloudflareClock::$later = 3 * 86400 + 3700;
-        self::assertSame(Check::UNCHECKED, $this->check->obstacleForNew(self::PAGE));
+        self::assertSame(Check::UNCHECKED, $this->obstacle());
+    }
+
+    /** Something in one version can stop its reports, and the others' say nothing about that */
+    public function testNobodyNewGetsACopyUntilEachVersionWasReported(): void
+    {
+        $this->check->run(self::PAGE);
+        $this->check->refresh(self::PAGE, 'control');
+        self::assertSame(['variant'], $this->check->unreported(self::PAGE, self::VERSIONS));
+        self::assertSame(Check::UNREPORTED, $this->obstacle());
+        self::assertNull($this->check->obstacleForNew(self::PAGE, ['control']), 'A test that shows no other');
+
+        $this->check->refresh(self::PAGE, 'variant');
+        self::assertNull($this->obstacle());
+    }
+
+    /** For two days after the last report, not after the first */
+    public function testItStaysKnownForAsLongAsBrowsersReport(): void
+    {
+        foreach ([0, 1, 30, 76, 123] as $hours) {
+            CloudflareClock::$later = $hours * 3600 + 60;
+            $this->report();
+            $this->check->run(self::PAGE);
+            self::assertNull($this->obstacle(), "After $hours hours");
+        }
+        CloudflareClock::$later += 47 * 3600;
+        $this->check->refresh(self::PAGE, 'control');
+        $this->check->run(self::PAGE);
+        self::assertNull($this->obstacle());
+        CloudflareClock::$later += 7200;
+        self::assertSame(['variant'], $this->check->unreported(self::PAGE, self::VERSIONS));
+    }
+
+    /** People who are new leave counting them to their browser. Once those of one version don't any more, this counts. */
+    public function testOneVersionThatNobodyReportsStopsTheCopiesOfAll(): void
+    {
+        $this->check->run(self::PAGE);
+        $this->report();
+        for ($i = 0; $i < 10; $i++) {
+            CloudflareClock::$later = $i * 7;
+            self::assertTrue($this->check->expectReport(self::PAGE, 'control'));
+            self::assertTrue($this->check->expectReport(self::PAGE, 'variant'));
+            $this->check->refresh(self::PAGE, 'control');
+        }
+        self::assertSame([null, []], [$this->obstacle(), $this->queued]);
+
+        self::assertFalse($this->check->expectReport(self::PAGE, 'variant'));
+        self::assertSame([self::PAGE], $this->queued, 'It can say why');
+        self::assertSame(['variant'], $this->check->unreported(self::PAGE, self::VERSIONS));
+        $this->check->refresh(self::PAGE, 'control');
+        self::assertSame(Check::UNREPORTED, $this->obstacle(), 'The other version’s reports don’t end that');
+
+        $this->check->refresh(self::PAGE, 'variant');
+        self::assertNull($this->obstacle());
+        self::assertTrue($this->check->expectReport(self::PAGE, 'variant'));
     }
 
     /** The check opens each version with what ads add. If that fails, it's only not known whether it's the same page. */
@@ -197,12 +267,12 @@ class CloudflareCheckIntegrationTest extends Unit
     public function testAPageThatFailsIsntCheckedForPeopleWhoAreNew(): void
     {
         $zone = $this->zone(['mixes' => true]);
-        $this->check->refresh(self::PAGE);
+        $this->report();
 
         $this->check->run(self::PAGE);
 
         self::assertSame([0, null], [$zone->askedAsNew, $this->check->last(self::PAGE)['forNew']]);
-        self::assertSame(Check::UNCHECKED, $this->check->obstacleForNew(self::PAGE));
+        self::assertSame(Check::UNCHECKED, $this->obstacle());
     }
 
     /** A web server that says which scripts may run mostly says so on every page */
@@ -210,15 +280,15 @@ class CloudflareCheckIntegrationTest extends Unit
     {
         $this->zone(['policy' => "script-src 'self'"]);
         $this->check->run(self::PAGE);
-        self::assertSame(Probe::POLICY, $this->check->obstacleForNew(self::OTHER_PAGE));
-        self::assertSame(Check::UNCHECKED, $this->check->obstacleForNew('https://shop.example.com/'));
+        self::assertSame(Probe::POLICY, $this->obstacle(self::OTHER_PAGE));
+        self::assertSame(Check::UNCHECKED, $this->obstacle('https://shop.example.com/'));
 
         $this->zone();
-        $this->check->refresh(self::OTHER_PAGE);
+        $this->report(self::OTHER_PAGE);
         $this->check->run(self::OTHER_PAGE);
 
-        self::assertNull($this->check->obstacleForNew(self::OTHER_PAGE));
-        self::assertSame(Probe::POLICY, $this->check->obstacleForNew(self::PAGE));
+        self::assertNull($this->obstacle(self::OTHER_PAGE));
+        self::assertSame(Probe::POLICY, $this->obstacle());
     }
 
     /** A page's copies are there for eleven minutes after the last one was given, and for as long as it goes on */
@@ -242,18 +312,18 @@ class CloudflareCheckIntegrationTest extends Unit
         $this->zone(['listedAfter' => 1]);
         $this->check->run(self::PAGE);
         CloudflareClock::$later = 60;
-        $this->check->refresh(self::PAGE);
+        $this->report();
         Connection::setPages(self::HOST, ['/contact']);
-        $this->check->refresh(self::PAGE);
+        $this->report();
         self::assertSame([], $this->queued, 'It isn’t on it');
 
         Connection::setPages(self::HOST, ['/pricing', '/contact']);
-        $this->check->refresh(self::PAGE);
+        $this->report();
         self::assertSame([self::PAGE], $this->queued, 'At once');
         self::assertSame(Probe::PASSED, $this->check->run(self::PAGE));
-        self::assertNull($this->check->obstacleForNew(self::PAGE));
+        self::assertNull($this->obstacle());
         CloudflareClock::$later = 7200;
-        $this->check->refresh(self::PAGE);
+        $this->report();
         self::assertSame([self::PAGE], $this->queued, 'It works');
     }
 
@@ -265,23 +335,23 @@ class CloudflareCheckIntegrationTest extends Unit
         $this->check->run(self::PAGE);
 
         CloudflareClock::$later = 3600;
-        $this->check->refresh(self::PAGE);
+        $this->report();
         self::assertSame([], $this->queued);
         CloudflareClock::$later = 3700;
-        $this->check->refresh(self::PAGE);
+        $this->report();
         self::assertSame([self::PAGE], $this->queued);
     }
 
     public function testAPassLastsADayAndIsRenewedInTime(): void
     {
         $this->check->run(self::PAGE);
-        $this->check->refresh(self::PAGE);
+        $this->report();
         self::assertSame([], $this->queued);
 
         CloudflareClock::$later = 86400 + 60;
         self::assertTrue($this->check->hasPassed(self::PAGE), 'Until the new check has run');
-        $this->check->refresh(self::PAGE);
-        $this->check->refresh(self::PAGE);
+        $this->report();
+        $this->report();
         self::assertSame([self::PAGE], $this->queued, 'Once, however many visitors');
 
         CloudflareClock::$later = 86400 + 3700;
@@ -295,14 +365,14 @@ class CloudflareCheckIntegrationTest extends Unit
         $this->check->run(self::PAGE);
 
         CloudflareClock::$later = 540;
-        $this->check->refresh(self::OTHER_PAGE);
+        $this->report(self::OTHER_PAGE);
         self::assertSame([], $this->queued);
         CloudflareClock::$later = 660;
-        $this->check->refresh(self::PAGE);
-        $this->check->refresh(self::OTHER_PAGE);
+        $this->report();
+        $this->report(self::OTHER_PAGE);
         self::assertSame([self::OTHER_PAGE], $this->queued, 'The page itself after an hour');
         CloudflareClock::$later = 3660;
-        $this->check->refresh(self::PAGE);
+        $this->report();
         self::assertSame([self::OTHER_PAGE, self::PAGE], $this->queued);
     }
 
@@ -334,7 +404,7 @@ class CloudflareCheckIntegrationTest extends Unit
         $passed = $this->check->runAll([self::HOST => self::PAGE]);
 
         self::assertSame([self::HOST => true], $passed);
-        $this->check->refresh(self::OTHER_PAGE);
+        $this->report(self::OTHER_PAGE);
         self::assertSame([self::OTHER_PAGE], $this->queued);
     }
 

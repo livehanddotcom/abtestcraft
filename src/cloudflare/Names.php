@@ -57,7 +57,7 @@ final class Names
      * @param array{
      *     html: string, headers: array<string, string[]>, values: list<array{int, string, array<int, mixed>}>,
      *     mark: int|null, join: int|null, isBlocked?: bool
-     * } $page `isBlocked`: whether a policy keeps browsers from running a script that's written in it
+     * } $page `isBlocked`: whether its policy keeps a script that's written in it from reporting it (PagePolicy)
      * @return string Or why it can't have any: something in it is each visitor's own, or nothing in it would report
      *         that it was seen
      */

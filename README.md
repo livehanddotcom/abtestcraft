@@ -798,7 +798,7 @@ With these, the server counts each fetch of a tested page as a view, also one fe
 
 ### Content Security Policy
 
-ABTestCraft adds small inline scripts to your pages. If your site's policy allows scripts by nonce (`script-src 'nonce-…'` or `script-src-elem 'nonce-…'`), they get the same nonce as the page's own scripts, or the one in the policy Craft sends (as a header or a `<meta>` tag). A policy added later, by your web server or CDN, can't be seen from Craft: then at least one `<script>` in the page's own HTML needs its nonce. A policy that allows scripts by hash, or allows no inline scripts at all, blocks them: visitors are still counted, but not their clicks, page visits or custom events.
+ABTestCraft adds small inline scripts to your pages. If your site's policy allows scripts by nonce (`script-src 'nonce-…'` or `script-src-elem 'nonce-…'`), they get the same nonce as the page's own scripts, or the one in the policy Craft sends (as a header or a `<meta>` tag). A policy added later, by your web server or CDN, can't be seen from Craft: then at least one `<script>` in the page's own HTML needs its nonce. A policy that allows scripts by hash, or allows no inline scripts at all, blocks them: visitors are still counted, but not their clicks, page visits or custom events. It's the same if the policy doesn't let a page send anything to your own site: `connect-src` (or `default-src`, if there's no `connect-src`) needs `'self'`.
 
 ## Trial and Licensing
 
@@ -921,7 +921,8 @@ To add the rules by hand or with Terraform, see `./craft abtestcraft/cloudflare/
 - the page is the same for all of them in each version: people without cookies got it in three networks, on phones and on computers;
 - their browser has no cookie of your site yet, not even an analytics tool's;
 - they open the page's own address, also with what ads and newsletters add to it (`gclid`, `utm_source` and the like). If the page uses one of those (a hidden form field for the campaign, say), whoever comes with one gets the page from your server;
-- the page's Content Security Policy, if it has one, allows inline scripts without a nonce. If your web server adds one later, select **Check now** in ABTestCraft's settings: by itself, ABTestCraft only notices after about 30 new visitors who weren't counted, or with the next day's check;
+- the page's Content Security Policy, if it has one, allows inline scripts without a nonce, and lets the page send to your own site (see [Content Security Policy](#content-security-policy)). If your web server adds a policy later, select **Check now** in ABTestCraft's settings. By itself, ABTestCraft notices within ten minutes on a busy page, and later on a quiet one. New visitors aren't counted until then;
+- visitors' browsers have reported each version of the page in the last two days. When those reports stop (a firewall can block them, for example), your server counts new visitors itself;
 - they aren't a crawler. Those get the original page from your server.
 
 **Get help** says for each tested page whether new visitors can get it from Cloudflare, whether those who come back can, and why not.

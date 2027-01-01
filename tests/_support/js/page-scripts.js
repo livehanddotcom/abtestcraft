@@ -17,12 +17,12 @@
 //  ["popup"]: a whole page's HTML, with the script, put inside this page
 //  ["old", name]: a custom event queued by a page cached before 1.10.0
 //  ["blocked", true|false]: whether the browser can load the tracking script
-// Prints {reports: [addresses], conversions: ["handle: goal"], loads: how often the tracking script was asked for,
-//  marks: [[mark, whether it's a view]], cookies: {name: value}}
+// Prints {reports: [addresses], sentTo: [where each report went], conversions: ["handle: goal"], loads: how often the
+//  tracking script was asked for, marks: [[mark, whether it's a view]], cookies: {name: value}}
 const vm = require('vm');
 const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const code = (html) => html.replace(/^\s*<script[^>]*>/, '').replace(/<\/script>\s*$/, '');
-const out = { reports: [], conversions: [], loads: 0, analytics: [], marks: [] };
+const out = { reports: [], sentTo: [], conversions: [], loads: 0, analytics: [], marks: [] };
 
 const target = () => {
     const handlers = {};
@@ -62,7 +62,7 @@ const wait = async (ms) => {
 };
 
 let blocked = false;
-const location = { protocol: 'https:', href: '' };
+const location = { protocol: 'https:', href: '', origin: 'https://www.example.com' };
 const body = {};
 let mark = null;
 let navigation;
@@ -121,6 +121,7 @@ let onReply;
 const fetch = (url, options) => {
     const address = options.body.fields.url;
     out.reports.push(address);
+    out.sentTo.push(url);
     if ('mark' in options.body.fields) {
         out.marks.push([options.body.fields.mark, options.body.fields.view === '1']);
     }

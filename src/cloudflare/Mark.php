@@ -9,11 +9,12 @@ use livehand\abtestcraft\readypages\ReadyPage;
 
 /**
  * What a tested page says on the tag of the plugin's script, for the script to report once the page has been shown:
+ * which test and version it's of, and
  * - from the server, which copy its visitor gets the next time, or that only people who are new get one: they do once
- *   a browser has reported the page, and it has passed the check. Only this visitor can report it: if something on the
- *   way hands their page to others, that gives nobody else their version's copy;
- * - in a copy, which test and version it's of, and which copy it is;
- * - in a page for someone new, the test and the version. There it's in a script of its own (JoinScript).
+ *   browsers have reported each version, and the page has passed the check. Only this visitor can report it: if
+ *   something on the way hands their page to others, that gives nobody else their version's copy;
+ * - in a copy, which one it is;
+ * - in a page for someone new, where it came from. There it's in a script of its own (JoinScript).
  */
 final class Mark
 {
@@ -29,13 +30,14 @@ final class Mark
 
     /**
      * @param string $kind NEXT, COPY or FIRST
-     * @param string $what The copy's name (Names) or NO_COPY, in a COPY after `<test ID>.<version>.`; for someone new
-     *        those two, and FROM_HERE if it is
+     * @param string $copy The copy's name (Names) or NO_COPY. For someone new FROM_HERE, or '' if it's from Cloudflare
      * @param string $address The page's own
      */
     public function __construct(
         public readonly string $kind,
-        public readonly string $what,
+        public readonly int $testId,
+        public readonly string $label,
+        public readonly string $copy,
         public readonly string $address,
     ) {
     }
@@ -43,9 +45,11 @@ final class Mark
     /** What the script of this visitor's page reported, if the site said it to them */
     public static function read(string $reported, string $visitorId): ?self
     {
-        $said = explode(' ', Seal::open($reported) ?? Seal::open($reported, $visitorId) ?? '');
+        $text = Seal::open($reported) ?? Seal::open($reported, $visitorId) ?? '';
 
-        return count($said) === 3 ? new self(...$said) : null;
+        return preg_match('/^(\w+) (\d+)\.([\w-]+)\.([\w-]*) (\S+)$/D', $text, $said) === 1
+            ? new self($said[1], (int) $said[2], $said[3], $said[4], $said[5])
+            : null;
     }
 
     /** Where a page has room for it: in the tag of the plugin's script. Null if that isn't there as it was made. */
@@ -69,6 +73,6 @@ final class Mark
     /** What read() takes, from this visitor or, if none is given, from anyone */
     public function sealed(string $visitorId = ''): string
     {
-        return Seal::on("$this->kind $this->what $this->address", $visitorId);
+        return Seal::on("$this->kind $this->testId.$this->label.$this->copy $this->address", $visitorId);
     }
 }

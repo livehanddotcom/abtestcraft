@@ -9,6 +9,7 @@ use craft\base\Element;
 use craft\models\Site;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\cloudflare\Address;
+use livehand\abtestcraft\cloudflare\Check;
 use livehand\abtestcraft\cloudflare\Connection;
 use livehand\abtestcraft\cloudflare\FirstCopies;
 use livehand\abtestcraft\cloudflare\Names;
@@ -321,12 +322,19 @@ final class Report
     {
         $obstacle = FirstCopies::obstacle($page['test']);
         $ofVersions = $obstacle === null ? FirstCopies::obstaclesOn($page['versions'], $page['test'], time()) : [];
+        if ($obstacle === null && $ofVersions === []) {
+            [$check, $address] = [ABTestCraft::getInstance()->cloudflareCheck, (string) self::addressOf($page)];
+            $labels = ReadyPagesService::versionsOf($page['test']);
+            $obstacle = $check->obstacleForNew($address, $labels);
+            $unreported = $obstacle === Check::UNREPORTED ? $check->unreported($address, $labels) : [];
+            // (If it's only some of them, something's different about those)
+            $ofVersions = $unreported === $labels ? [] : array_fill_keys($unreported, $obstacle);
+        }
         if ($ofVersions !== []) {
             $ofVersions = array_map(static fn(string $of) => [$of], $ofVersions);
 
             return self::becauseOf($page, $ofVersions, static fn(KnownVersion $known) => Names::askedOfNew($known));
         }
-        $obstacle ??= ABTestCraft::getInstance()->cloudflareCheck->obstacleForNew((string) self::addressOf($page));
 
         return $obstacle === null ? null : ': ' . Status::explainForNew($obstacle);
     }

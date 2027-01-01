@@ -36,11 +36,16 @@ final class Check extends Component
     ];
 
     /**
-     * This many pages for people who are new, over so many seconds, and not one was reported (expectReport()): then
-     * something keeps their browsers from it, and it isn't that a few of them were bots
+     * This many pages of a version for people who are new, over so many seconds, and not one was reported
+     * (expectReport()): then something keeps their browsers from it, as it seems. Each is a page from this server, and
+     * many more people can have had Cloudflare's copies meanwhile. If it was only bots, little is lost: there are
+     * copies again with the first report.
      */
-    private const SILENT = 30;
+    private const SILENT = 10;
     private const SILENT_FOR = 60;
+
+    /** For so long it's known that visitors' browsers report a version of a page (unreported()) */
+    private const REPORTED_FOR = 2 * self::DAY;
 
     /** Why people who are new don't get copies of a page, besides what a check of it found (obstacleForNew()) */
     public const UNCHECKED = 'unchecked';
@@ -66,12 +71,11 @@ final class Check extends Component
     }
 
     /**
-     * Why people who are new to the site don't get copies of the page (Status::explainForNew()), or null if they can.
+     * Why people who are new to the site don't get copies of the page (Status::explainForNew()), or null if they can
      *
-     * A visitor's browser has to have reported the page in the last days: a copy leaves counting them to their
-     * browsers, and something on the page or on the way can stop its reports.
+     * @param string[] $labels The test's versions
      */
-    public function obstacleForNew(string $address): ?string
+    public function obstacleForNew(string $address, array $labels): ?string
     {
         $status = $this->status($address);
         $isPass = self::isPass($status);
@@ -81,24 +85,44 @@ final class Check extends Component
             !$isPass && ($this->last($address)['forNew'] ?? null) === Probe::POLICY => Probe::POLICY,
             !$isPass => self::UNCHECKED,
             $status[2] !== Probe::PASSED => $status[2] ?? self::UNCHECKED,
-            !Craft::$app->getCache()->exists(self::key('reported', $address)) => self::UNREPORTED,
+            $this->unreported($address, $labels) !== [] => self::UNREPORTED,
             default => null,
         };
     }
 
     /**
+     * The versions of a page that visitors' browsers don't report, as far as is known. Until they do, nobody new gets
+     * a copy of any version: that leaves counting them to their browsers, and something in one version, or on the way,
+     * can stop its reports. It would seem to have few visitors, and the ones who are found later, by what they bought,
+     * would make it the winner.
+     *
+     * @param string[] $labels The test's versions
+     * @return string[]
+     */
+    public function unreported(string $address, array $labels): array
+    {
+        $reported = Craft::$app->getCache()->get(self::key('reported', $address)) ?: [];
+        $isOver = static fn(string $label) => ($reported[$label] ?? 0) <= time() - self::REPORTED_FOR;
+
+        return array_values(array_filter($labels, $isOver));
+    }
+
+    /**
      * A visitor's browser reported the page: have it checked in the background, if it's time to
      *
+     * @param string $label The version it is of
      * @return bool Whether it has passed
      */
-    public function refresh(string $address): bool
+    public function refresh(string $address, string $label): bool
     {
         $cache = Craft::$app->getCache();
-        $reported = self::key('reported', $address);
-        if (!$cache->exists($reported)) {
-            $cache->set($reported, 1, 2 * self::DAY);
+        $key = self::key('reported', $address);
+        $reported = $cache->get($key) ?: [];
+        // (Once an hour is enough)
+        if (($reported[$label] ?? 0) <= time() - self::RETRY) {
+            $cache->set($key, [$label => time()] + $reported, self::REPORTED_FOR);
         }
-        $silent = self::key('silent', $address);
+        $silent = self::key("silent.$label", $address);
         if ($cache->exists($silent)) {
             $cache->delete($silent);
         }
@@ -121,13 +145,14 @@ final class Check extends Component
     /**
      * Someone new gets a page that counts them once their browser reports it
      *
-     * @return bool Whether browsers still do. If not, it's as if none had ever reported the page, until one does. (A
-     *         firewall can stop their reports. Or the web server says since today which scripts may run.)
+     * @param string $label Its version: one can be silent while browsers report the others
+     * @return bool Whether browsers still do. If not, it's as if none had ever reported this version, until one does.
+     *         (A firewall can stop their reports. Or the web server says since today which scripts may run.)
      */
-    public function expectReport(string $address): bool
+    public function expectReport(string $address, string $label): bool
     {
         $cache = Craft::$app->getCache();
-        $silent = self::key('silent', $address);
+        $silent = self::key("silent.$label", $address);
         [$pages, $since] = $cache->get($silent) ?: [0, time()];
         if ($pages < self::SILENT || time() - $since < self::SILENT_FOR) {
             $cache->set($silent, [$pages + 1, $since], self::DAY);
@@ -135,7 +160,8 @@ final class Check extends Component
             return true;
         }
         // (refresh() ends the silence)
-        $cache->delete(self::key('reported', $address));
+        $key = self::key('reported', $address);
+        $cache->set($key, array_diff_key($cache->get($key) ?: [], [$label => 0]), self::REPORTED_FOR);
         $this->queue($address);
 
         return false;
@@ -184,7 +210,7 @@ final class Check extends Component
             return;
         }
         $cache->delete(self::key('result', $address));
-        $this->refresh($address);
+        $this->queue($address);
     }
 
     /**
