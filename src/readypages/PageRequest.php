@@ -33,6 +33,8 @@ final class PageRequest
      * @param string|null $refusal Why they get the page the ordinary way: `cookie x`, `session`
      * @param ResponseHeaders $before What the response said before anything was done for the page
      * @param string[] $harmless What current() was given
+     * @param string[] $filesBeforeIp PHP files that had run, if someone had already asked Craft for the visitor's IP
+     *        address: that can have been Craft itself, as it looks up who's signed in, or a plugin (AskingCode)
      */
     private function __construct(
         public readonly int $testId,
@@ -45,6 +47,7 @@ final class PageRequest
         public readonly ResponseHeaders $before,
         public readonly int $now,
         private readonly array $harmless,
+        public readonly array $filesBeforeIp,
     ) {
     }
 
@@ -67,6 +70,7 @@ final class PageRequest
         if (!$isPageView) {
             return null;
         }
+        $filesBeforeIp = VisitorIp::wasAsked() ? get_included_files() : [];
         $site = Craft::$app->getSites()->getCurrentSite();
         $uri = $request->getPathInfo();
         $page = TestedPages::testAt((int) $site->id, $uri);
@@ -145,6 +149,7 @@ final class PageRequest
             $before,
             time(),
             $harmless,
+            $filesBeforeIp,
         );
     }
 

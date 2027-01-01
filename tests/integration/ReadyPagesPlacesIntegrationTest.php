@@ -5,7 +5,17 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
+use Craft;
+use craft\base\Model;
+use craft\base\Plugin;
 use craft\helpers\FileHelper;
+use craft\services\Path;
+use craft\services\Plugins;
+use craft\services\ProjectConfig;
+use livehand\abtestcraft\readypages\AskingCode;
+use livehand\abtestcraft\readypages\UsedFiles;
+use livehand\abtestcraft\readypages\VisitorIp;
+use livehand\abtestcraft\tests\Support\GeoPlugin;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 
 /**
@@ -14,24 +24,21 @@ use livehand\abtestcraft\tests\Support\ReadyVisits;
  */
 final class ReadyPagesPlacesIntegrationTest extends Unit
 {
+    use GeoPlugin;
     use ReadyVisits {
         _after as private leaveReadyVisits;
     }
 
     private const NAMES = "'HTTP_CF_CONNECTING_IP', 'HTTP_X_FORWARDED_FOR', 'REMOTE_ADDR'";
 
-    /** A plugin's folder next to the site's others */
-    private const PACKAGE = CRAFT_ROOT_PATH . '/vendor/abtestcraft-tests';
-
     /** A folder of the site's config, for one of its environments */
     private const CONFIG = CRAFT_ROOT_PATH . '/config/_ready-pages';
 
     protected function _after(): void
     {
-        foreach ([self::PACKAGE, self::CONFIG] as $folder) {
-            if (is_dir($folder)) {
-                FileHelper::removeDirectory($folder);
-            }
+        $this->removeGeoPlugin();
+        if (is_dir(self::CONFIG)) {
+            FileHelper::removeDirectory(self::CONFIG);
         }
         $this->leaveReadyVisits();
     }
@@ -99,6 +106,258 @@ final class ReadyPagesPlacesIntegrationTest extends Unit
         $this->seeTwoCountries();
     }
 
+    /**
+     * Craft remembers that someone asked it for the address, but not who did as the site started. It can't tell at
+     * all when someone asks who is at the other end. And where a header's name is in a setting, no code says it.
+     *
+     * @dataProvider questions
+     */
+    public function testNobodyGetsItFromAPluginThatAsks(string $address, string $code): void
+    {
+        $this->keepReady([], $this->behindAProxy() . $this->geoPlugin($address) . $code);
+        $this->seeTwoCountries();
+    }
+
+    /** @return array<string, string[]> */
+    public static function questions(): array
+    {
+        $request = '\Craft::$app->getRequest()->';
+        $asked = 'Craft::$app->params["country"] = (new \abtestcraft\tests\Geo())->getCountry(); ';
+        $later = 'Craft::$app->on(\craft\web\Application::EVENT_INIT, function () { ' . $asked . '}); ';
+        $onThePage = 'Craft::$app->params["geo"] = new \abtestcraft\tests\Geo(); ';
+        // (As the site's .env file does, where the name is in one piece)
+        $setting = '$_SERVER["GEO_HEADER"] = $_ENV["GEO_HEADER"] = "%s_FORW" . "ARDED_FOR"; ';
+
+        return [
+            'before this plugin is there' => ["{$request}getUserIP()", $asked],
+            'as Craft starts' => ["{$request}userIP", $later],
+            'on the page' => ["{$request}getUserIP()", $onThePage],
+            'who is at the other end, before' => ["{$request}getRemoteIP()", $asked],
+            'who is at the other end, as Craft starts' => ["{$request}remoteIP", $later],
+            'who is at the other end, on the page' => ["{$request}remoteIP", $onThePage],
+            // (As with Apache or FPM, where that has the request's headers too)
+            'a variable of the server, by a name from a list' => [
+                'current(array_filter(array_map(fn($name) => getenv($name), '
+                    . '["HTTP_CF_CONNECTING_IP", "HTTP_X_FORWARDED_FOR"])))',
+                $onThePage,
+            ],
+            'a header named in a setting, before' => [
+                "{$request}getHeaders()->get(strtr(\\craft\\helpers\\App::env('GEO_HEADER'), '_', '-'))",
+                sprintf($setting, 'X') . $asked,
+            ],
+            'a header named in a setting, on the page' => [
+                '$_SERVER[\craft\helpers\App::env("GEO_HEADER")]', sprintf($setting, 'HTTP_X') . $onThePage,
+            ],
+        ];
+    }
+
+    public function testNobodyGetsItFromAPluginsTemplate(): void
+    {
+        $templates = self::PACKAGE . '/geo/src/templates';
+        FileHelper::writeToFile(
+            "$templates/country.twig",
+            '{% set ip = craft.app.request.remoteIP %}{{ ip|split(".")|first < 60 ? "France" : "Germany" }}',
+        );
+        $this->keepReady([], $this->behindAProxy() . sprintf(
+            '\yii\base\Event::on(%s, %s, fn($event) => $event->roots["geo"] = %s);',
+            '\craft\web\View::class',
+            '\craft\web\View::EVENT_REGISTER_SITE_TEMPLATE_ROOTS',
+            var_export($templates, true),
+        ));
+        $this->seeTwoCountries('{% include "geo/country" %}');
+    }
+
+    /** Craft asks for the address itself as it looks up who's signed in, and plugins ask it for that as it starts */
+    public function testToAskWhosSignedInIsNotToAskForTheAddress(): void
+    {
+        $unused = $this->geoPlugin('\Craft::$app->getRequest()->getRemoteAddress()');
+        $this->keepReady([], "$unused Craft::\$app->getUser()->getIdentity();");
+        $this->createTest(['trafficSplit' => 100]);
+        $this->makeReady();
+        $this->assertTrue(self::isReady($this->visit(1)));
+    }
+
+    /**
+     * Some of the public plugins have a file that asks, but not for a page: some only while a setting is on
+     *
+     * @dataProvider publicPlugins
+     */
+    public function testAPublicPluginThatAsksForSomethingElse(
+        string $package,
+        string $asks,
+        ?string $setting = null,
+    ): void {
+        $app = Craft::$app;
+        [$vendor, $paths, $plugins] = [$app->getVendorPath(), $app->getPath(), $app->getPlugins()];
+        $haveIn = static function (string $folder) use ($app): void {
+            $app->setVendorPath($folder);
+            // (It remembers the last one)
+            $app->set('path', new Path());
+        };
+        $folder = self::PACKAGE . '/' . md5($package);
+        $file = "$folder/$package/src/services/Service.php";
+        FileHelper::writeToFile($file, "<?php \$ip = Craft::\$app->getRequest()->$asks;");
+        $isAsked = static fn(): bool => in_array(
+            'ip',
+            [...AskingCode::inPackages([realpath($file)]), ...AskingCode::aboutIp([realpath($file)])],
+            true,
+        );
+        try {
+            $haveIn($folder);
+            $this->assertFalse($isAsked());
+            if ($setting !== null) {
+                $app->set('plugins', self::pluginsWith($package, [$setting => false]));
+                $this->assertFalse($isAsked());
+                $app->set('plugins', self::pluginsWith($package, [$setting => ['203.0.113.7']]));
+                $this->assertTrue($isAsked());
+            }
+            // (Any other package does ask for the page)
+            $haveIn(dirname($folder));
+            $this->assertTrue($isAsked());
+        } finally {
+            $app->set('plugins', $plugins);
+            $app->setVendorPath($vendor);
+            $app->set('path', $paths);
+        }
+    }
+
+    /** @return array<string, string[]> */
+    public static function publicPlugins(): array
+    {
+        return [
+            'Commerce, in the cart' => ['craftcms/commerce', 'getUserIP()'],
+            'its gateways' => ['craftcms/commerce-stripe', 'getUserIP()'],
+            'the contact form\'s captcha' => ['hybridinteractive/craft-contact-form-extensions', 'getUserIP()'],
+            'another captcha' => ['matt-west/craft-recaptcha', 'userIP'],
+            'a wishlist' => ['verbb/wishlist', 'userIP'],
+            'Knock Knock' => ['verbb/knock-knock', 'getRemoteIP()'],
+            'Patrol, in maintenance mode' => ['verbb/patrol', 'getRemoteIP()', 'maintenanceModeEnabled'],
+            'Sherlock, for some only' => ['putyourlightson/craft-sherlock', 'getUserIP()', 'restrictFrontEndIpAddresses'],
+        ];
+    }
+
+    /** @param array<string, mixed> $settings */
+    private static function pluginsWith(string $package, array $settings): Plugins
+    {
+        $plugin = new class('abtestcraft-tests') extends Plugin {
+            /** @var array<string, mixed> */
+            public array $itsSettings = [];
+
+            protected function createSettingsModel(): ?Model
+            {
+                return new class($this->itsSettings) extends Model {
+                    /** @param array<string, mixed> $values */
+                    public function __construct(private readonly array $values)
+                    {
+                        parent::__construct();
+                    }
+
+                    public function __isset($name): bool
+                    {
+                        return isset($this->values[$name]);
+                    }
+
+                    public function __get($name): mixed
+                    {
+                        return $this->values[$name] ?? parent::__get($name);
+                    }
+                };
+            }
+        };
+        $plugin->packageName = $package;
+        $plugin->itsSettings = $settings;
+
+        return new class($plugin) extends Plugins {
+            public function __construct(private readonly Plugin $plugin)
+            {
+                parent::__construct();
+            }
+
+            public function getAllPlugins(): array
+            {
+                return [$this->plugin];
+            }
+        };
+    }
+
+    /** A site can tell Craft there which header it is, and a visitor can send anything */
+    public function testAHeadersNameInASettingIsFound(): void
+    {
+        $name = 'ABTESTCRAFT_TESTS_HEADER';
+        $config = Craft::$app->getProjectConfig();
+        $this->assertFalse(VisitorIp::isNamedInSettings());
+        try {
+            foreach (['X-Forwarded-For', 'HTTP_CF_CONNECTING_IP', 'CF-Connecting-IP, X-Real-IP'] as $value) {
+                $_ENV[$name] = $value;
+                $this->assertTrue(VisitorIp::isNamedInSettings(), $value);
+            }
+            foreach (['', 'X-Country', 'Says "client-ip" in a sentence: https://example.com/'] as $value) {
+                $_ENV[$name] = $value;
+                $this->assertFalse(VisitorIp::isNamedInSettings(), $value);
+            }
+            unset($_ENV[$name]);
+            foreach (['CRAFT_IP_HEADERS', 'HTTP_X_ANYTHING', 'REDIRECT_QUERY_STRING'] as $other) {
+                $_SERVER[$other] = 'X-Forwarded-For';
+                $this->assertFalse(VisitorIp::isNamedInSettings(), $other);
+                unset($_SERVER[$other]);
+            }
+            Craft::$app->set('projectConfig', new class extends ProjectConfig {
+                public function get(?string $path = null, bool $getFromExternalConfig = false): mixed
+                {
+                    return ['geo' => ['enabled' => true, 'settings' => ['sources' => [['header' => 'X-Real-IP']]]]];
+                }
+            });
+            $this->assertTrue(VisitorIp::isNamedInSettings());
+        } finally {
+            unset($_ENV[$name]);
+            Craft::$app->set('projectConfig', $config);
+        }
+    }
+
+    /**
+     * What a site does before Craft starts, in its index.php or bootstrap.php, puts the address right for a proxy. If
+     * it goes through all headers, nothing else would tell if it was for more than that.
+     *
+     * @dataProvider starts
+     */
+    public function testWhatRunsBeforeCraft(string $code, bool $isAsking): void
+    {
+        $folder = self::PACKAGE . '/site';
+        foreach (['web/index.php', 'bootstrap.php', 'modules/Geo.php'] as $file) {
+            FileHelper::writeToFile("$folder/$file", "<?php\n$code");
+        }
+        $folder = (string) realpath($folder);
+        $mentionIp = static fn(string $file): bool => \Closure::bind(
+            static fn(): bool => (new UsedFiles(["$folder/$file"]))->mentionIp(),
+            null,
+            UsedFiles::class,
+        )();
+        [$root, $script] = [Craft::getAlias('@root'), $_SERVER['SCRIPT_FILENAME'] ?? null];
+        try {
+            Craft::setAlias('@root', $folder);
+            $_SERVER['SCRIPT_FILENAME'] = "$folder/web/index.php";
+            $this->assertSame([$isAsking, $isAsking, true], [
+                $mentionIp('web/index.php'), $mentionIp('bootstrap.php'), $mentionIp('modules/Geo.php'),
+            ]);
+        } finally {
+            Craft::setAlias('@root', $root);
+            $_SERVER['SCRIPT_FILENAME'] = $script;
+        }
+    }
+
+    /** @return array<string, array{string, bool}> */
+    public static function starts(): array
+    {
+        return [
+            'its name' => ['$_SERVER["REMOTE_ADDR"] = $_SERVER["HTTP_CF_CONNECTING_IP"] ?? $_SERVER["REMOTE_ADDR"];', false],
+            'a list of names' => [
+                'foreach (["HTTP_CF_CONNECTING_IP", "HTTP_X_FORWARDED_FOR"] as $name) { $ip ??= $_SERVER[$name] ?? null; }',
+                true,
+            ],
+            'all headers' => ['$ip = array_change_key_case(getallheaders())["cf-connecting-ip"] ?? "";', true],
+        ];
+    }
+
     public function testAPluginThatOnlyKnowsItsNamesIsNoHarm(): void
     {
         $this->keepReady([], explode(';', $this->package())[0] . '; $names = \abtestcraft\tests\Names::ALL;');
@@ -143,9 +402,10 @@ final class ReadyPagesPlacesIntegrationTest extends Unit
     /** What a site does once it has the address (ReadyVisits::visit(): 20 to 119, by who they are) */
     private const COUNTRY = 'Craft::$app->params["country"] = (int) $address < 60 ? "France" : "Germany";';
 
-    private function seeTwoCountries(): void
-    {
-        $this->addToPage('<p id="extra">Shipping from {{ craft.app.params.country }}</p>');
+    private function seeTwoCountries(
+        string $country = '{{ craft.app.params.country ?? craft.app.params.geo.country }}',
+    ): void {
+        $this->addToPage("<p id=\"extra\">Shipping from $country</p>");
         $this->createTest(['trafficSplit' => 100]);
         $this->assertSame('Shipping from France', $this->extra($this->makeReady()));
         $this->assertSame('Shipping from France', $this->extra($this->visit(5)));

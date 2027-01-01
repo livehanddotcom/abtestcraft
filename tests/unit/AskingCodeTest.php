@@ -23,6 +23,7 @@ class AskingCodeTest extends TestCase
             '$_SERVER["REDIRECT_HTTP_AUTHORIZATION"]' => ['header authorization'],
             'apache_getenv("OFFICE")' => ['server OFFICE'],
             '$_SERVER["REMOTE_ADDR"]' => ['ip'],
+            '$_SERVER["GEOIP_ADDR"] ?? getenv("REMOTE_HOST")' => ['ip'],
             '$_SERVER[$name]' => ['server *'],
             '$_SERVER["HTTP_$name"]' => ['server *'],
             'foreach ($_SERVER as $name => $value)' => ['server *'],

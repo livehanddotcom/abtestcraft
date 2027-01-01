@@ -142,14 +142,17 @@ final class UsedFiles
     }
 
     /**
-     * What the visitor is asked in them that nothing told of (Questions), and in the packages' files
+     * What the visitor is asked in them that nothing told of (Questions), and in the packages' files and templates
      *
      * @param string[] $filesBefore Files that ran before anyone listened
+     * @param string[]|null $filesBeforeIp Files that had run when someone had asked Craft for the visitor's IP address,
+     *        if it can't be told who that was. Null for all of them.
      * @return string[]
      */
-    public function questions(array $filesBefore): array
+    public function questions(array $filesBefore, ?array $filesBeforeIp): array
     {
-        $asked = AskingCode::inPackages();
+        $used = [...get_included_files(), ...(self::loadedTemplates() ?? [])];
+        $asked = [...AskingCode::inPackages($used), ...AskingCode::aboutIp($filesBeforeIp ?? $used)];
         foreach ($this->code() as $file => $code) {
             $parameters = array_map(static fn(string $name) => "parameter $name", KnownNames::parametersIn($code));
             array_push(
@@ -206,8 +209,16 @@ final class UsedFiles
         return $this->code;
     }
 
-    /** @return string[]|null */
+    /** @return string[]|null The site's own */
     private static function templates(): ?array
+    {
+        $files = self::loadedTemplates();
+
+        return $files === null ? null : self::withoutPackages($files);
+    }
+
+    /** @return string[]|null */
+    private static function loadedTemplates(): ?array
     {
         if (!property_exists(Environment::class, 'loadedTemplates')) {
             return null;
@@ -218,7 +229,7 @@ final class UsedFiles
             $files[] = $template->getSourceContext()->getPath();
         }
 
-        return self::withoutPackages(array_unique(array_filter($files, static fn(string $file) => $file !== '')));
+        return array_unique(array_filter($files, static fn(string $file) => $file !== ''));
     }
 
     /**

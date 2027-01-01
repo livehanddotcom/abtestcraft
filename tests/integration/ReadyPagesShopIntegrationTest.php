@@ -17,6 +17,7 @@ use livehand\abtestcraft\readypages\CacheTags;
 use livehand\abtestcraft\readypages\OtherCaches;
 use livehand\abtestcraft\readypages\OtherTables;
 use livehand\abtestcraft\readypages\ReadStatement;
+use livehand\abtestcraft\tests\Support\GeoPlugin;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 use livehand\abtestcraft\tests\Support\Stock;
 use yii\db\Exception as DbException;
@@ -28,6 +29,7 @@ use yii\db\Exception as DbException;
  */
 final class ReadyPagesShopIntegrationTest extends Unit
 {
+    use GeoPlugin;
     use ReadyVisits {
         _after as private leaveReadyPages;
     }
@@ -62,6 +64,7 @@ final class ReadyPagesShopIntegrationTest extends Unit
             Stock::set($mug, 5);
         }
         $this->workOutPrices();
+        $this->removeGeoPlugin();
         $this->leaveReadyPages();
     }
 
@@ -458,6 +461,20 @@ final class ReadyPagesShopIntegrationTest extends Unit
         $this->assertFalse(self::isReady($this->visit(1, $cookies[1])));
         $this->checkEveryone(false);
         $this->assertTrue(self::isReady($this->visit(7)));
+    }
+
+    /** Commerce asks for the visitor's IP address too, to note it in the cart. That mustn't hide that a plugin does. */
+    public function testNobodyGetsThePageOfAnotherCountryWhereItShowsTheCart(): void
+    {
+        $geo = $this->geoPlugin('\Craft::$app->getRequest()->getUserIP()');
+        $this->keepReady([], $geo . 'Craft::$app->params["geo"] = new \abtestcraft\tests\Geo();');
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage(<<<'TWIG'
+            <p>{{ craft.commerce.carts.cart.totalQty }} in your cart</p>
+            <p id="extra">Shipping from {{ craft.app.params.geo.country }}</p>
+            TWIG);
+        $this->assertSame('Shipping from France', $this->extra($this->makeShopReady()));
+        $this->assertSame('Shipping from Germany', $this->extra($this->visit(60)));
     }
 
     /** The page can't tell which orders a block looked for: here it isn't the visitor's cart, which every page leaves out */

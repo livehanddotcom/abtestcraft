@@ -223,9 +223,10 @@ final class PageLearner
     /** @return string[] What the page asked about its visitor, apart from what the site says no page depends on */
     private function asked(UsedFiles $files): array
     {
-        $questions = AskingCode::withIp(
-            [...$this->watch->asked, ...$files->questions($this->watch->questions->filesBefore())],
-        );
+        $questions = AskingCode::withIp([...$this->watch->asked, ...$files->questions(
+            $this->watch->questions->filesBefore(),
+            $this->watch->cartAskedForIp ? null : $this->view->filesBeforeIp,
+        )]);
         $name = static fn(string $question): string => explode(' ', $question, 2)[1] ?? $question;
 
         return array_filter($questions, fn(string $question) => !$this->view->isHarmless($name($question)));

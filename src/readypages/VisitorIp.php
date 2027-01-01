@@ -21,22 +21,33 @@ final class VisitorIp
      * Craft's list of those
      */
     private const NAMES = '(?:remote|user)[-_](?:addr|host)\b|forwarded[-_]for\b|\bhttp_(?:x_)?forwarded\b'
-        . '|(?:client|real|connecting|connection|original|user|remote|visitor)[-_]ip(?:v[46])?\b|[-_]clientip\b'
-        . '|viewer[-_]address\b|gethostbyaddr|\bipHeaders\b';
+        . '|(?:client|real|connecting|connection|original|user|remote|visitor)[-_]ip(?:v[46])?\b'
+        . '|[-_](?:client|socket)ip\b|pseudo[-_]ipv4\b|(?:viewer|envoy[-_]external)[-_]address\b|geoip[-_]addr\b'
+        . '|gethostbyaddr|\bipHeaders\b';
 
     /** What else a site's own code calls it (`$userIp`, `getRemoteIP()`), and Craft's other settings with such names */
     private const WORDS = self::NAMES . '|(?:user|client|visitor|remote|real|connecting)ip\b'
         . '|(?:remote|user)(?:addr|host)\b|\b(?:trustedHosts|secureHeaders)\b';
+
+    /** How Craft's request is asked for it, in PHP and in Twig: it remembers that (wasAsked()), but not who it was */
+    private const ASKED = '/(?<!\$this)(?:->|\.)\s*(?:get)?userip\b/i';
+
+    /** ... and how it's asked who is at the other end, which it doesn't remember */
+    private const ASKED_UNNOTICED = '/(?<!\$this)(?:->|\.)\s*(?:get)?(?:remote(?:ip|host)|userhost)\b(?!\s*=[^=])/i';
+
+    /** A header's name, or a list of them, in a setting */
+    private const IN_A_SETTING = '/^[\w\s,;-]*(?:' . self::NAMES . ')[\w\s,;-]*$/iD';
 
     /** The files in the site's config folder in which Craft is told about its request */
     private const CRAFTS_FILES = ['general.php', 'app.php', 'app.web.php'];
 
     /**
      * ... and how: which header a proxy puts the address in, and which proxies to believe
-     * (`->ipHeaders(['CF-Connecting-IP'])`)
+     * (`->ipHeaders(['CF-Connecting-IP'])`, `'trustedHosts' => array_fill_keys($proxies, ['X-Forwarded-For']),`).
+     * With all that it's set to: as far as the comma, bracket or semicolon after it.
      */
     private const CRAFTS_SETTINGS = '/(?:->\s*|["\'])(?:ipHeaders|trustedHosts|secureHeaders)\b["\']?\s*\]?'
-        . '\s*(?:=>?|\()\s*(?:(\[(?:[^\[\]]++|(?1))*+\])|array\s*(\((?:[^()]++|(?2))*+\)))?/';
+        . '\s*(?:=>?|\()(?:[^\[\](),;]++|(\[(?:[^\[\]]++|(?1))*+\])|(\((?:[^()]++|(?2))*+\)))*+/';
 
     /** A plugin's setting, by its name (`'recordRemoteIp' => true`): no header is written like that */
     private const SETTING = '/(["\'])[a-z]+(?:[A-Z][a-z0-9]*)+\1\s*=>/';
@@ -77,9 +88,50 @@ final class VisitorIp
     /** Whether a package's file knows one of its names, and so can look for it among all headers */
     public static function isNamedIn(string $file, string $code): bool
     {
-        $names = '/' . self::NAMES . '/i';
+        return self::isIn('/' . self::NAMES . '/i', $file, $code);
+    }
 
-        return preg_match($names, $code) === 1 && preg_match($names, self::withoutComments($file, $code)) === 1;
+    /** Whether a package's file asks Craft for it */
+    public static function isAskedIn(string $file, string $code): bool
+    {
+        return self::isIn(self::ASKED, $file, $code);
+    }
+
+    /** ... in a way that Craft doesn't remember */
+    public static function isAskedUnnoticedIn(string $file, string $code): bool
+    {
+        return self::isIn(self::ASKED_UNNOTICED, $file, $code);
+    }
+
+    /**
+     * Whether one of its names is in the site's environment or in a plugin's settings: code can look for a header by
+     * the name it finds there. Not Craft's own (`CRAFT_IP_HEADERS`), nor what came with the request.
+     */
+    public static function isNamedInSettings(): bool
+    {
+        $variables = array_filter(
+            $_ENV + $_SERVER + getenv(),
+            static function (int|string $name): bool {
+                // (As Traits has it)
+                $name = (string) preg_replace('/^(?:REDIRECT_)+/', '', (string) $name);
+
+                return !str_starts_with($name, 'CRAFT_') && !KnownNames::isServerVariable($name);
+            },
+            ARRAY_FILTER_USE_KEY,
+        );
+        $settings = [$variables, Craft::$app->getProjectConfig()->get('plugins') ?? []];
+        $isNamed = false;
+        array_walk_recursive($settings, static function (mixed $value) use (&$isNamed): void {
+            $isNamed = $isNamed || (is_string($value) && preg_match(self::IN_A_SETTING, $value) === 1);
+        });
+
+        return $isNamed;
+    }
+
+    /** (Without comments. That takes longer.) */
+    private static function isIn(string $pattern, string $file, string $code): bool
+    {
+        return preg_match($pattern, $code) === 1 && preg_match($pattern, self::withoutComments($file, $code)) === 1;
     }
 
     /** (Only for what has something in it that counts: it takes longer) */
