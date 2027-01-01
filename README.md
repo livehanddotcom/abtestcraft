@@ -910,7 +910,7 @@ To add the rules by hand or with Terraform, see `./craft abtestcraft/cloudflare/
 - **Bot Fight Mode** can stop the check. Add an IP Access Rule that allows your server's IP address.
 - With **Always Online** on, Cloudflare keeps each copy for one minute only.
 
-**If only some people may see your site**, have Cloudflare keep the others out (Access or a WAF rule): that comes before the copies. A list of IP addresses in your web server's configuration doesn't, as Cloudflare sends a copy without asking your server. Don't connect a site with one. Nobody gets copies of a site with a password from your web server, or while Patrol, Sherlock or Knock Knock lets only some people in.
+**If your web server itself keeps people out or redirects them**, in its own configuration (nginx, `.htaccess`), do that at Cloudflare before you connect the site. Cloudflare sends a copy without asking your server, so a list of IP addresses there, or a redirect by language or country, doesn't work for the pages it has. Access, a WAF rule or a Redirect Rule does: they come before the copies. What Craft does itself (a template, a module or a plugin that redirects) can stay as it is. Nobody gets copies of a site with a password from your web server, or while Patrol, Sherlock or Knock Knock lets only some people in.
 
 **These come from your server, as before:**
 

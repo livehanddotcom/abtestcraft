@@ -54,6 +54,9 @@
     <div class="heading"><span class="h4" style="margin: 0;">Cloudflare (new)</span></div>
     <div class="instructions">
         <p>If the site is behind Cloudflare, visitors can get tested pages from there, close to them, without waiting for this server. Cloudflare has a copy of each version, so everyone still sees their own.</p>
+        {% if hosts and not isConnected %}
+            <p>Does the web server’s own configuration (not Craft) redirect visitors by language or country, or only let some of them in? Do that at Cloudflare first: it sends a copy without asking this server.</p>
+        {% endif %}
     </div>
 
     {% if not hosts %}
