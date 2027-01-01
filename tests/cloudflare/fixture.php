@@ -40,6 +40,7 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\readypages\Report;
 use livehand\abtestcraft\readypages\SitesTurn;
+use livehand\abtestcraft\services\TrackingService;
 
 [, $root, $mode] = array_pad($argv, 3, '');
 $root = rtrim($root, '/');
@@ -121,6 +122,9 @@ if ($mode === 'count') {
         if ($row['goalType'] === null) {
             $counts[$row['variant']]['visitors'] += (int) $row['visitors'];
             $counts[$row['variant']]['impressions'] += (int) $row['impressions'];
+        } elseif ($row['goalType'] === TrackingService::MISSED) {
+            // (Of its visitors, those it only knew of later)
+            $counts[$row['variant']]['missed'] = ($counts[$row['variant']]['missed'] ?? 0) + (int) $row['visitors'];
         } else {
             $counts[$row['variant']][$row['goalType']] = ($counts[$row['variant']][$row['goalType']] ?? 0)
                 + (int) $row['convertedVisitors'];
