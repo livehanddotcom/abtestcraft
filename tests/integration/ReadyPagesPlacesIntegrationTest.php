@@ -362,7 +362,8 @@ final class ReadyPagesPlacesIntegrationTest extends Unit
             null,
             UsedFiles::class,
         )();
-        [$root, $script] = [Craft::getAlias('@root'), $_SERVER['SCRIPT_FILENAME'] ?? null];
+        // (Every site has @root, but tests only since later versions of Craft)
+        [$aliases, $script] = [Craft::$aliases, $_SERVER['SCRIPT_FILENAME'] ?? null];
         try {
             Craft::setAlias('@root', $folder);
             $_SERVER['SCRIPT_FILENAME'] = "$folder/web/index.php";
@@ -370,7 +371,7 @@ final class ReadyPagesPlacesIntegrationTest extends Unit
                 $mentionIp('web/index.php'), $mentionIp('bootstrap.php'), $mentionIp('modules/Geo.php'),
             ]);
         } finally {
-            Craft::setAlias('@root', $root);
+            Craft::$aliases = $aliases;
             $_SERVER['SCRIPT_FILENAME'] = $script;
         }
     }
