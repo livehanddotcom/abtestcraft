@@ -131,7 +131,8 @@ final class Report
         }
         $tested = array_filter(self::pages(), static fn(array $page) => !$page['isBelow']);
         $ready = array_filter($tested, static fn(array $page) => self::versionsWaitedFor($page) === []);
-        $copies = array_filter($ready, static fn(array $page) => self::obstaclesForOthers($page) === []);
+        $copies = array_filter($ready, static fn(array $page) => self::obstaclesForOthers($page) === []
+            && $plugin->cloudflareCheck->hasPassed((string) self::addressOf($page)));
         $forNew = array_filter($ready, static fn(array $page) => self::whyNotForNew($page) === null);
 
         return [

@@ -24,6 +24,9 @@ final class FakeZone
     /** @var int[] Versions of the page that were opened with all that ads can add to its address, counted from 0 */
     public array $versionsOpened = [];
 
+    /** What happens when the first request comes */
+    public ?\Closure $meanwhile = null;
+
     /** @var array<string, array<string, string>> By the copy's name: the headers of the answer that's kept */
     private array $kept = [];
 
@@ -44,7 +47,9 @@ final class FakeZone
 
     private function answer(RequestInterface $request): Response
     {
-        $this->asked++;
+        if ($this->asked++ === 0 && $this->meanwhile !== null) {
+            ($this->meanwhile)();
+        }
         if ($this->has('down')) {
             throw new ConnectException('Connection timed out after 10001 milliseconds', $request);
         }

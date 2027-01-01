@@ -8,6 +8,7 @@ use craft\console\Controller;
 use craft\helpers\Console;
 use craft\helpers\Json;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\cloudflare\CloudflareException;
 use livehand\abtestcraft\cloudflare\Connection;
 use livehand\abtestcraft\cloudflare\NewVisitorRules;
 use livehand\abtestcraft\cloudflare\PageList;
@@ -41,13 +42,23 @@ class CloudflareController extends Controller
         return $this->check(isAnew: true);
     }
 
-    /** @param string[]|null $changed Hosts whose rules were just changed */
+    /**
+     * @param string[]|null $changed Hosts whose rules were just changed
+     * @param array<string, string|null>|null $marks Connection::marks() from before that
+     */
     private function check(
         #[\SensitiveParameter] string $token = '',
         bool $isAnew = false,
         ?array $changed = null,
+        ?array $marks = null,
     ): int {
-        $passed = Setup::check($token, $isAnew, $changed);
+        try {
+            $passed = Setup::check($token, $isAnew, $changed, $marks);
+        } catch (CloudflareException $e) {
+            $this->stderr($e->getMessage() . "\n", Console::FG_RED);
+
+            return ExitCode::UNSPECIFIED_ERROR;
+        }
         foreach (Status::ofHosts() as $host => $status) {
             $isPassed = $passed[$host] ?? false;
             $this->stdout("$host: ", Console::BOLD);
@@ -79,14 +90,15 @@ class CloudflareController extends Controller
 
             return ExitCode::UNSPECIFIED_ERROR;
         }
+        $marks = Connection::marks(array_keys(Setup::hosts()));
         [$zones, $problems] = $this->inEachZone(
             $token,
-            static fn(Setup $setup, string $host) => $setup->connect($host),
+            static fn(Setup $setup, string $host) => $setup->connect($host, $marks),
             'The rules are in',
         );
         $checked = $zones === []
             ? ExitCode::UNSPECIFIED_ERROR
-            : $this->check($token, changed: array_keys($zones));
+            : $this->check($token, changed: array_keys($zones), marks: $marks);
 
         return $problems === [] ? $checked : ExitCode::UNSPECIFIED_ERROR;
     }

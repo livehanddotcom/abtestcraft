@@ -207,6 +207,7 @@ class CloudflarePageListIntegrationTest extends Unit
         $theirs = NewVisitorRules::number(self::OTHER_HOST, $pages);
         $others = $this->cloudflare->add(Setup::REWRITE, $theirs);
         [$first] = $this->cloudflare->ids(Setup::REWRITE);
+        Connection::end(self::HOST);
 
         self::assertSame(
             ['example.com (apart from those for shop.example.com)', null],
@@ -414,8 +415,8 @@ class CloudflarePageListIntegrationTest extends Unit
         $_ENV[Setup::TOKEN] = $_SERVER[Setup::TOKEN] = FakeCloudflare::TOKEN;
         $this->tested();
         $this->asker()->connect(self::HOST);
-        $this->asker()->removeRules(self::HOST);
         Connection::end(self::HOST);
+        $this->asker()->removeRules(self::HOST);
         $this->cloudflare->changes = $this->queued = [];
 
         $this->tested();

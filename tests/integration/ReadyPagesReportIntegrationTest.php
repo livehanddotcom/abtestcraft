@@ -153,11 +153,14 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->visit(103);
         $said = "\n  - Cloudflare can have copies, once the page's address has been checked";
         $this->assertStringContainsString($said, $this->report());
+        $this->assertStringContainsString(sprintf(self::COUNTED, 0, 0), $this->cloudflaresPart());
+        $this->check();
         $this->assertStringContainsString(sprintf(self::COUNTED, 0, 1), $this->cloudflaresPart());
 
         $this->check('mixed', detail: 'an answer of Cloudflare’s');
         $said = "\n  - Cloudflare has no copies, as the check failed: Cloudflare would give visitors of one version";
         $this->assertStringContainsString($said, $this->report());
+        $this->assertStringContainsString(sprintf(self::COUNTED, 0, 0), $this->cloudflaresPart());
         $this->assertStringContainsString($said, $this->report('hidden'));
         $this->assertStringNotContainsString('an answer of Cloudflare', $this->report('hidden'));
 

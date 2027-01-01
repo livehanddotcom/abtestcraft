@@ -141,25 +141,35 @@ final class Setup
 
     /**
      * Check a page of each host now. A host that passes is connected, whoever added its rules, and its other tested
-     * pages are checked in the background.
+     * pages are checked in the background. Unless somebody has disconnected the site in the meantime: then it says so.
      *
      * @param string $token For taking the third rule out again if it does harm
      * @param bool $isAnew Whether what's known about pages that work is out of date too: anything can have changed
      * @param string[]|null $changed Hosts whose rules were just changed, if that's known (Check::runAll())
+     * @param array<string, string|null>|null $marks Connection::marks() from before that, if this isn't the beginning
      * @return array<string, bool> Host => whether it passed
      */
     public static function check(
         #[\SensitiveParameter] string $token = '',
         bool $isAnew = false,
         ?array $changed = null,
+        ?array $marks = null,
     ): array {
         $check = ABTestCraft::getInstance()->cloudflareCheck;
         if ($isAnew) {
             $check->forget();
         }
         $hosts = self::hosts();
+        $marks ??= Connection::marks(array_keys($hosts));
         $passed = $check->runAll($hosts, $changed);
-        array_map(static fn(string $host) => Connection::begin($host), array_keys(array_filter($passed)));
+        foreach ($passed as $host => $hasPassed) {
+            if ($hasPassed ? !Connection::begin($host, $marks) : Connection::hasEndedSince($host, $marks)) {
+                // (As if it had never run)
+                $check->forget();
+
+                throw new CloudflareException(Status::OVERTAKEN);
+            }
+        }
         // (Not on a host that has just failed: queue())
         foreach (array_diff(self::testedPages(), $hosts) as $address) {
             if (!$check->hasPassed($address)) {
@@ -183,12 +193,16 @@ final class Setup
      */
     public static function renewList(string $host): bool
     {
-        if (self::token() === '' || PageList::isCurrent($host)) {
+        $marks = Connection::marks([$host]);
+        if (self::token() === '' || Connection::since($host) === null || PageList::isCurrent($host)) {
             return false;
         }
         try {
-            [, $problem] = (new self(Craft::createObject(Api::class, [self::token()])))->connect($host);
+            [, $problem] = (new self(Craft::createObject(Api::class, [self::token()])))->connect($host, $marks);
         } catch (CloudflareException $e) {
+            if (Connection::hasEndedSince($host, $marks)) {
+                return false;
+            }
             $problem = $e->getMessage();
             Connection::setProblem($host, $problem);
         }
@@ -200,43 +214,62 @@ final class Setup
     }
 
     /**
-     * Add the rules to the host's zone, or put right the ones that are there
+     * Add the rules to the host's zone, or put right the ones that are there. Not if somebody has disconnected it in
+     * the meantime: whoever does so later takes them away again (removeRules() waits for this).
      *
+     * @param array<string, string|null>|null $marks Connection::marks() from before that, if this isn't the beginning
      * @return array{0: string, 1: string|null} The zone's name, and what went wrong with the ones for new visitors: the
      *         others do without them
      */
-    public function connect(string $host): array
+    public function connect(string $host, ?array $marks = null): array
     {
-        $zone = $this->zone($host);
-        $this->change($zone['id'], [self::REWRITE, self::CACHE], static function (array $rules) use ($zone): array {
-            // Another site in the zone can have its own name for the session cookie
-            $cookies = Rules::cookiesIn(implode(' ', array_column(
-                self::ours(self::REWRITE, $rules[self::REWRITE][1], self::RETURNING),
-                'expression',
-            )));
+        $marks ??= Connection::marks([$host]);
+        ['id' => $id, 'name' => $name] = $this->zone($host);
 
-            return [
-                ...self::changes($zone['id'], self::REWRITE, $rules, self::RETURNING, Rules::rewrite($cookies)),
-                ...self::changes($zone['id'], self::CACHE, $rules, self::COPIES, Rules::cache()),
-            ];
+        return self::alone(function () use ($host, $marks, $id, $name): array {
+            if (Connection::hasEndedSince($host, $marks)) {
+                throw new CloudflareException(Status::OVERTAKEN);
+            }
+            $changes = static function (array $rules) use ($id): array {
+                // Another site in the zone can have its own name for the session cookie
+                $cookies = Rules::cookiesIn(implode(' ', array_column(
+                    self::ours(self::REWRITE, $rules[self::REWRITE][1], self::RETURNING),
+                    'expression',
+                )));
+
+                return [
+                    ...self::changes($id, self::REWRITE, $rules, self::RETURNING, Rules::rewrite($cookies)),
+                    ...self::changes($id, self::CACHE, $rules, self::COPIES, Rules::cache()),
+                ];
+            };
+            $this->change($id, [self::REWRITE, self::CACHE], $changes, 'Only some of ABTestCraft’s rules are in now. '
+                . 'Try again, and it adds the others.');
+            if (!Connection::begin($host, $marks)) {
+                throw new CloudflareException(Status::OVERTAKEN);
+            }
+            try {
+                $this->list($id, $host, PageList::of($host));
+            } catch (CloudflareException $e) {
+                Connection::setProblem($host, $e->getMessage());
+
+                return [$name, 'New visitors still get their first page from this server. ' . $e->getMessage()];
+            }
+
+            return [$name, null];
         });
-        Connection::begin($host);
-        try {
-            $this->list($zone['id'], $host, PageList::of($host));
-        } catch (CloudflareException $e) {
-            Connection::setProblem($host, $e->getMessage());
-
-            return [$zone['name'], 'New visitors still get their first page from this server. ' . $e->getMessage()];
-        }
-
-        return [$zone['name'], null];
     }
 
     /** Have new visitors get every page from the server again */
     private function unlist(string $host): void
     {
         try {
-            $this->list($this->zone($host)['id'], $host, []);
+            $zone = $this->zone($host)['id'];
+            self::alone(function () use ($zone, $host): void {
+                // (Whoever has disconnected it since can have taken the rules away)
+                if (Connection::since($host) !== null) {
+                    $this->list($zone, $host, []);
+                }
+            });
         } catch (CloudflareException $e) {
             Craft::warning("Couldn’t take the third rule out of Cloudflare: {$e->getMessage()}", 'abtestcraft');
         }
@@ -262,16 +295,18 @@ final class Setup
     }
 
     /**
-     * Take the rules out of the host's zone, for all of this install's sites. The ones that every site needs stay if
-     * another install is connected there: a live site, say, and this is the one for trying things out.
+     * Take the rules out of the host's zone, for all of this install's sites, once they're disconnected. The ones that
+     * every site needs stay if another install is connected there: a live site, say, and this is the one for trying
+     * things out.
      *
      * @return array{0: string, 1: null} The zone's name, and whose rules stay there
      */
     public function removeRules(string $host): array
     {
         ['id' => $id, 'name' => $name] = $this->zone($host);
+        $hosts = array_unique([$host, ...array_keys(self::hosts())]);
         // (One that doesn't say whose it is has been changed by hand: it's of no use to anybody)
-        $own = array_map(static fn(string $of) => self::NEW . $of, ['', $host, ...array_keys(self::hosts())]);
+        $own = array_map(static fn(string $of) => self::NEW . $of, ['', ...$hosts]);
         $theirs = [];
         $remove = static function (array $phases) use ($id, $own, &$theirs): array {
             foreach (self::ours(self::REWRITE, $phases[self::REWRITE][1]) as $rule) {
@@ -291,7 +326,14 @@ final class Setup
 
             return $changes;
         };
-        $this->change($id, [self::REWRITE, self::CACHE, self::HEADERS], $remove);
+        self::alone(function () use ($host, $hosts, $id, $remove): void {
+            if (array_filter($hosts, static fn(string $of) => Connection::since($of) !== null) !== []) {
+                throw new CloudflareException(Status::RECONNECTED);
+            }
+            $this->change($id, [self::REWRITE, self::CACHE, self::HEADERS], $remove);
+            // (Somebody who was connecting it can have noted the list after it was disconnected)
+            Connection::setPages($host, null);
+        });
 
         return [$theirs === [] ? $name : "$name (apart from those for " . implode(', ', $theirs) . ')', null];
     }
@@ -326,18 +368,14 @@ final class Setup
     }
 
     /**
-     * Read the rules, and make the changes that follow from them. One at a time: two administrators who connect at the
-     * same moment would both find none there, and add them twice.
+     * Do something with the rules while nobody else does: two administrators who connect at the same moment would both
+     * find none there, and add them twice.
      *
-     * All of the phases are read before anything is changed: a token that can see only one changes nothing. And all of
-     * the changes are made or none: one that Cloudflare would refuse (no permission, no room for another rule) comes
-     * out in the trial, before the first is made.
-     *
-     * @param string[] $phases
-     * @param \Closure(array<string, array<mixed>>): list<\Closure(Api): void> $changes Is given the rules by phase, as
-     *        Api::rules() has them
+     * @template T
+     * @param \Closure(): T $do
+     * @return T
      */
-    private function change(string $zone, array $phases, \Closure $changes): void
+    private static function alone(\Closure $do): mixed
     {
         $mutex = Craft::$app->getMutex();
         if (!$mutex->acquire(self::LOCK, self::WAIT)) {
@@ -346,15 +384,40 @@ final class Setup
             );
         }
         try {
-            $rules = array_map(fn(string $phase) => $this->api->rules($zone, $phase), $phases);
-            $needed = $changes(array_combine($phases, $rules));
-            foreach ([$this->api->trial(), $this->api] as $api) {
-                foreach ($needed as $change) {
-                    $change($api);
-                }
-            }
+            return $do();
         } finally {
             $mutex->release(self::LOCK);
+        }
+    }
+
+    /**
+     * Read the rules, and make the changes that follow from them.
+     *
+     * All of the phases are read before anything is changed: a token that can see only one changes nothing. And all of
+     * the changes are made or none: one that Cloudflare would refuse (no permission, no room for another rule) comes
+     * out in the trial, before the first is made.
+     *
+     * @param string[] $phases
+     * @param \Closure(array<string, array<mixed>>): list<\Closure(Api): void> $changes Is given the rules by phase, as
+     *        Api::rules() has them
+     * @param string $ifHalfDone What to say as well if Cloudflare fails after the first of them
+     */
+    private function change(string $zone, array $phases, \Closure $changes, string $ifHalfDone = ''): void
+    {
+        $rules = array_map(fn(string $phase) => $this->api->rules($zone, $phase), $phases);
+        $needed = $changes(array_combine($phases, $rules));
+        $trial = $this->api->trial();
+        foreach ($needed as $change) {
+            $change($trial);
+        }
+        $isBegun = false;
+        try {
+            foreach ($needed as $change) {
+                $change($this->api);
+                $isBegun = true;
+            }
+        } catch (CloudflareException $e) {
+            throw $isBegun ? new CloudflareException(trim($e->getMessage() . " $ifHalfDone")) : $e;
         }
     }
 

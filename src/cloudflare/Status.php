@@ -14,6 +14,14 @@ final class Status
     /** What's true once somebody has disconnected, whatever is left at Cloudflare: a copy is kept for eleven minutes */
     public const DISCONNECTED = 'Disconnected: within about ten minutes, every page comes from this server again.';
 
+    /** To whoever was connecting or checking it while somebody else did that */
+    public const OVERTAKEN = 'Somebody disconnected the site from Cloudflare while this was running. It’s still '
+        . 'disconnected.';
+
+    /** ... and the other way round, while the rules were to be removed */
+    public const RECONNECTED = 'Somebody connected the site to Cloudflare again while this was running. It’s still '
+        . 'connected, and its rules are still there.';
+
     /**
      * What the settings page's part about Cloudflare shows. Finished values, as the template can't make them itself:
      * which classes Twig's create() accepts depends on the Craft version (5.9.0 to 5.9.18 accept none of these).

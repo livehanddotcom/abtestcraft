@@ -259,13 +259,13 @@ class CloudflareSetupIntegrationTest extends Unit
         $header = $this->cloudflare->add(Setup::HEADERS, self::OWN_HEADER);
         $this->asker()->connect('www.example.com');
 
-        self::assertSame(['example.com', null], $this->asker()->removeRules('www.example.com'));
+        self::assertSame(['example.com', null], $this->remove('www.example.com'));
 
         self::assertSame([$rewrite], $this->cloudflare->ids(Setup::REWRITE));
         self::assertSame([$cache], $this->cloudflare->ids(Setup::CACHE));
         self::assertSame([$header], $this->cloudflare->ids(Setup::HEADERS));
         $this->cloudflare->changes = [];
-        $this->asker()->removeRules('www.example.com');
+        $this->remove('www.example.com');
         self::assertSame([], $this->cloudflare->changes);
     }
 
@@ -286,7 +286,7 @@ class CloudflareSetupIntegrationTest extends Unit
             $this->asker()->connect('example.com');
             self::assertCount(count($before), $this->cloudflare->rules[$phase]);
             $this->assertHasTheRules();
-            $this->asker()->removeRules('example.com');
+            $this->remove('example.com');
 
             self::assertSame([$first, $last], $this->cloudflare->ids($phase));
             self::assertSame([$before[0], end($before)], $this->cloudflare->rules[$phase]);
@@ -309,7 +309,7 @@ class CloudflareSetupIntegrationTest extends Unit
 
         $this->asker()->connect('example.com');
         self::assertSame($ids, array_merge(...array_map($this->cloudflare->ids(...), $phases)));
-        $this->asker()->removeRules('example.com');
+        $this->remove('example.com');
 
         self::assertSame([], array_merge(...array_map($this->cloudflare->ids(...), $phases)));
     }
@@ -382,8 +382,8 @@ class CloudflareSetupIntegrationTest extends Unit
     public function testEachChangeIsTriedFirst(): void
     {
         $expected = [];
-        foreach (['connect', 'removeRules'] as $action) {
-            $this->asker()->$action('example.com');
+        foreach ([fn() => $this->asker()->connect('example.com'), fn() => $this->remove('example.com')] as $do) {
+            $do();
             self::assertCount(4, $this->cloudflare->changes);
             self::assertSame($this->cloudflare->changes, $this->cloudflare->trials);
             $expected[] = $this->cloudflare->changes;
@@ -399,7 +399,7 @@ class CloudflareSetupIntegrationTest extends Unit
         $this->cloudflare->changes = [];
         $this->cloudflare->readOnly = [Setup::CACHE];
 
-        $this->problem(fn() => $this->asker()->removeRules('example.com'));
+        $this->problem(fn() => $this->remove('example.com'));
 
         self::assertSame([], $this->cloudflare->changes);
         $this->assertHasTheRules();
@@ -624,6 +624,18 @@ class CloudflareSetupIntegrationTest extends Unit
                 }, $this->pages);
             }
         });
+    }
+
+    /**
+     * As the buttons do
+     *
+     * @return array{0: string, 1: null}
+     */
+    private function remove(string $host): array
+    {
+        Connection::end($host);
+
+        return $this->asker()->removeRules($host);
     }
 
     private function asker(): Setup

@@ -25,6 +25,8 @@ use yii\web\Response;
  */
 final class CloudflareController extends Controller
 {
+    private const BY_HAND = 'You can delete ABTestCraft’s rules at Cloudflare, unless another site needs them.';
+
     public function beforeAction($action): bool
     {
         // The debug toolbar, for an administrator who has it on, would write the request to disk with the token in it
@@ -47,7 +49,11 @@ final class CloudflareController extends Controller
 
     public function actionCheck(): Response
     {
-        $passed = Setup::check(isAnew: true);
+        try {
+            $passed = Setup::check(isAnew: true);
+        } catch (CloudflareException $e) {
+            return $this->answer($e->getMessage(), false);
+        }
         $isWorking = $passed !== [] && !in_array(false, $passed, true);
         if (in_array(true, $passed, true)) {
             Setup::keepPagesReady();
@@ -79,9 +85,7 @@ final class CloudflareController extends Controller
         }
         $this->disconnect();
 
-        return $this->answer(
-            Status::DISCONNECTED . ' You can delete ABTestCraft’s rules at Cloudflare, unless another site needs them.',
-        );
+        return $this->answer(Status::DISCONNECTED . ' ' . self::BY_HAND);
     }
 
     /** Where to sign in at Cloudflare and approve this. The administrator comes back to actionConnected(). */
@@ -124,16 +128,21 @@ final class CloudflareController extends Controller
     /** @return array{0: string, 1: bool, 2: bool} What to say, whether all of it works, whether anything was done */
     private function connect(#[\SensitiveParameter] string $token): array
     {
+        $marks = Connection::marks(array_keys(Setup::hosts()));
         [$zones, $problems] = Setup::inEachZone(
             $token,
-            static fn(Setup $setup, string $host) => $setup->connect($host),
+            static fn(Setup $setup, string $host) => $setup->connect($host, $marks),
         );
         if ($zones === []) {
             $why = implode(' ', array_unique($problems));
 
             return [$why === '' ? 'None of the sites has an address of its own.' : $why, false, false];
         }
-        $passed = Setup::check($token, changed: array_keys($zones));
+        try {
+            $passed = Setup::check($token, changed: array_keys($zones), marks: $marks);
+        } catch (CloudflareException $e) {
+            return [$e->getMessage(), false, true];
+        }
         $isWorking = !in_array(false, array_intersect_key($passed, $zones), true);
         $isKept = Setup::keepPagesReady();
         $sentences = [
@@ -155,10 +164,15 @@ final class CloudflareController extends Controller
             $token,
             static fn(Setup $setup, string $host) => $setup->removeRules($host),
         );
+        if (in_array(Status::RECONNECTED, $problems, true)) {
+            return [Status::RECONNECTED, false];
+        }
         $sentences = [
             Status::DISCONNECTED,
             $zones === [] ? '' : 'ABTestCraft’s rules are gone from ' . implode(', ', array_unique($zones)) . '.',
             ...array_unique($problems),
+            // (Here there's no button for it any more)
+            $problems === [] ? '' : self::BY_HAND,
         ];
 
         return [implode(' ', array_filter($sentences)), $problems === []];

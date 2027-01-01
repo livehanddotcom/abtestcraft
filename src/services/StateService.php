@@ -77,6 +77,20 @@ class StateService extends Component
     }
 
     /**
+     * Change it if it's still what it was: of several who do that at once, one does
+     */
+    public function replace(string $key, string $was, string $value): bool
+    {
+        return Db::update(
+            self::TABLE,
+            ['value' => $value, 'dateUpdated' => Db::prepareDateForDb(new DateTime())],
+            ['key' => $key, 'value' => $was],
+            [],
+            false
+        ) > 0;
+    }
+
+    /**
      * @param string[] $keys
      * @return array<string, string> Those that are set
      */
