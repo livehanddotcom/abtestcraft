@@ -51,7 +51,8 @@ class HistoryIntegrationTest extends Unit
     {
         $tests = ABTestCraft::getInstance()->tests;
         $test = $this->createTest(['status' => Test::STATUS_PAUSED, 'startedAt' => '-10 days', 'pausedAt' => '-4 days']);
-        $this->assertSame(6, intdiv((int) $test->getActiveSeconds(), 86400), 'Running until the pause began');
+        // (An hour more or less if the clocks changed meanwhile)
+        $this->assertEqualsWithDelta(6 * 86400, $test->getActiveSeconds(), 3660, 'Running until the pause began');
         $this->assertSame(6, $this->daysRunning($test), 'The pause so far doesn\'t count');
 
         $this->assertTrue($tests->startTest($test));

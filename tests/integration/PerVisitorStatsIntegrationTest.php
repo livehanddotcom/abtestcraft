@@ -274,7 +274,8 @@ class PerVisitorStatsIntegrationTest extends Unit
      */
     public function testTheDaysLeftFollowTheSplitAsItIsNow(): void
     {
-        $test = $this->createTest(['startedAt' => '-10 days']);
+        // (Ten days of 24 hours: one of them has 23 or 25 when the clocks change)
+        $test = $this->createTest(['startedAt' => '@' . (time() - 10 * 86400)]);
         $this->addStats($test, Test::VARIANT_CONTROL, visitors: 9500, converted: 950);
         $this->addStats($test, Test::VARIANT_VARIANT, visitors: 500, converted: 50);
         $stats = fn() => ABTestCraft::getInstance()->stats->getTestStats($test);
