@@ -70,6 +70,8 @@
     tip: (ready.all ?? 0) ? 'Ready now: {ready} of {all} tested pages.'|t('abtestcraft', ready) ~ (ready.ready < ready.all ? ' ' ~ 'A page is ready once two visitors of each version got the same one, a minute or more apart. “Get help” below says why one isn’t.'|t('abtestcraft')),
 }) }}
 
+{% include 'abtestcraft/_cloudflare' %}
+
 <hr>
 
 <h2>Tracking Options</h2>
@@ -520,7 +522,8 @@
     <div class="instructions">
         <p>Questions, or something not working as expected? Get help shows where to ask, with diagnostics to paste into your message (versions, related plugins and these settings, plus the plugin's recent errors). Each test's results page has the same button with that test's details too. The plugin also keeps its own log in <code>storage/logs/abtestcraft-*.log</code>.</p>
     </div>
-    <div class="input">{% include 'abtestcraft/_support/help' %}</div>
+    {# (Not in an `input` box: Craft fades those on a read-only settings page) #}
+    <div>{% include 'abtestcraft/_support/help' %}</div>
 </div>
 
 {# Help Modal for Minimum Detectable Effect #}

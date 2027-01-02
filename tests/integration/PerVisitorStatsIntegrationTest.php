@@ -11,15 +11,19 @@ use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\migrations\m261126_000001_per_visitor_stats;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
 use livehand\abtestcraft\models\Test;
+use livehand\abtestcraft\models\Variant;
 use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\StatsService;
+use livehand\abtestcraft\services\TrackingService;
+use livehand\abtestcraft\tests\Support\StoredResults;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -270,7 +274,8 @@ class PerVisitorStatsIntegrationTest extends Unit
      */
     public function testTheDaysLeftFollowTheSplitAsItIsNow(): void
     {
-        $test = $this->createTest(['startedAt' => '-10 days']);
+        // (Ten days of 24 hours: one of them has 23 or 25 when the clocks change)
+        $test = $this->createTest(['startedAt' => '@' . (time() - 10 * 86400)]);
         $this->addStats($test, Test::VARIANT_CONTROL, visitors: 9500, converted: 950);
         $this->addStats($test, Test::VARIANT_VARIANT, visitors: 500, converted: 50);
         $stats = fn() => ABTestCraft::getInstance()->stats->getTestStats($test);
@@ -388,11 +393,79 @@ class PerVisitorStatsIntegrationTest extends Unit
         $srm = ABTestCraft::getInstance()->stats->getTestStats($test)['srm'];
         $this->assertTrue($srm['detected']);
         $this->assertSame(40.0, $srm['actualVariantPercent']);
-        $this->assertSame(50, $srm['expectedVariantPercent']);
+        $this->assertSame(50.0, $srm['expectedVariantPercent']);
 
         // The same numbers match a 40% split
         $test->getFirstVariant()->trafficShare = 40;
         $this->assertFalse(ABTestCraft::getInstance()->stats->getTestStats($test)['srm']['detected']);
+
+        // With a few visitors, nobody has to worry yet
+        foreach ([[75, 24, false], [75, 25, true]] as [$original, $variant, $isFlagged]) {
+            $small = $this->createTest(['startedAt' => '-3 days']);
+            $this->addStats($small, Test::VARIANT_CONTROL, visitors: $original);
+            $this->addStats($small, Test::VARIANT_VARIANT, visitors: $variant);
+            $srm = ABTestCraft::getInstance()->stats->getTestStats($small)['srm'];
+            $this->assertLessThan(0.001, $srm['pValue']);
+            $this->assertSame($isFlagged, $srm['detected']);
+        }
+    }
+
+    /**
+     * A split that was off before it was changed (a page cache, say) was forgotten with the change, though the results
+     * still have those days: one in doubt had a winner then
+     *
+     * @dataProvider splitsThatWereChanged
+     * @param array<string, array{array{int, int}, array{int, int}}> $days The original and the variant (visitors,
+     *     converted ones) before the change, that day, and since
+     * @param string|null $split What's said of it
+     */
+    public function testEachDayIsComparedWithTheSplitItHad(int $before, int $since, array $days, ?string $split): void
+    {
+        $test = $this->createTest(['startedAt' => '-14 days']);
+        $test->getFirstVariant()->trafficShare = $before;
+        StoredResults::changeSplit($test, $since, '-6 days');
+        foreach ($days as $day => [$original, $variant]) {
+            StoredResults::add($test, Test::VARIANT_CONTROL, $original, $day);
+            StoredResults::add($test, Test::VARIANT_VARIANT, $variant, $day);
+        }
+
+        $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
+
+        $this->assertSame(Test::VARIANT_VARIANT, $stats['winner']);
+        $this->assertSame($split !== null, $stats['srm']['detected']);
+        $this->assertSame($split === null ? null : 'split', $stats['doubt']['reason'] ?? null);
+        $this->assertStringContainsString((string) $split, $stats['doubt']['text'] ?? '');
+    }
+
+    /** @return array<string, array<mixed>> */
+    public static function splitsThatWereChanged(): array
+    {
+        return [
+            'it was off before' => [50, 75, [
+                '-10 days' => [[3000, 300], [2500, 330]],
+                '-2 days' => [[1000, 100], [3000, 390]],
+            ], 'the split is Original 42.1%, Variant 57.9%, but by the traffic split of each day it should be Original '
+                . '39.5%, Variant 60.5%.'],
+            'it was off before, as it is meant to be now' => [50, 40, [
+                '-10 days' => [[3600, 360], [2400, 330]],
+                '-2 days' => [[1800, 180], [1200, 165]],
+            ], 'the split is Original 60%, Variant 40%, but by the traffic split of each day it should be Original '
+                . '53.3%, Variant 46.7%.'],
+            'it never was' => [50, 75, [
+                '-10 days' => [[3000, 300], [3000, 390]],
+                '-2 days' => [[1000, 100], [3000, 390]],
+            ], null],
+            'it was off long ago, and many have come since' => [50, 75, [
+                '-10 days' => [[700, 70], [560, 73]],
+                '-2 days' => [[5000, 500], [15000, 1950]],
+            ], null],
+            // By the clock, 62.5% were to get the variant that day. Nobody knows how many came before noon
+            'most came in the morning of the day it was changed' => [50, 75, [
+                '-10 days' => [[3000, 300], [3000, 390]],
+                '-6 days 08:00' => [[2700, 270], [3300, 429]],
+                '-2 days' => [[1000, 100], [3000, 390]],
+            ], null],
+        ];
     }
 
     /**
@@ -553,6 +626,7 @@ class PerVisitorStatsIntegrationTest extends Unit
         $plugin = ABTestCraft::getInstance();
         $test = $this->createTest(['startedAt' => '-10 days']);
         $this->setStats($test, [3000, 300], [3000, 353]);
+        $this->setStats($test, [30, 0], [0, 0], TrackingService::MISSED);
         $switch = function (?string $at) use ($plugin, $test): Test {
             Db::update('{{%abtestcraft_variants}}', ['disabledAt' => $at], ['testId' => $test->id]);
             $plugin->variants->forget((int) $test->id);
@@ -694,7 +768,7 @@ class PerVisitorStatsIntegrationTest extends Unit
         $batch = ABTestCraft::getInstance()->stats->getBatchTestStats([$test])[$test->id];
         $single = ABTestCraft::getInstance()->stats->getTestStats($test);
         // Only on the results page: the per-day and per-group breakdowns
-        unset($single['dailyStats'], $single['breakdown'], $single['breakdownSince']);
+        unset($single['dailyStats'], $single['breakdown'], $single['breakdownSince'], $single['breakdownDoubt']);
 
         $this->assertEquals($single['winnerCalledAt'], $batch['winnerCalledAt']);
         unset($single['winnerCalledAt'], $batch['winnerCalledAt']);
@@ -998,7 +1072,7 @@ class PerVisitorStatsIntegrationTest extends Unit
         $this->assertNull($stats['improvement']);
     }
 
-    private function createTest(array $attributes = []): Test
+    private function createTest(array $attributes = [], int $variants = 1): Test
     {
         [$controlId, $variantId] = $this->entryIds();
 
@@ -1013,7 +1087,9 @@ class PerVisitorStatsIntegrationTest extends Unit
             $record->startedAt = Db::prepareDateForDb(new DateTime($attributes['startedAt']));
         }
         $record->save(false);
-        TestVariants::add($record->id, $variantId);
+        foreach (array_slice(Variant::KEYS, 0, $variants) as $key) {
+            TestVariants::add($record->id, $variantId, share: $variants === 1 ? 50 : 33, key: $key);
+        }
         $this->testIds[] = (int) $record->id;
 
         return ABTestCraft::getInstance()->tests->getTestById((int) $record->id);
@@ -1048,10 +1124,11 @@ class PerVisitorStatsIntegrationTest extends Unit
         int $converted = 0,
         int $pageViews = 0,
         ?string $goalType = null,
+        string $on = 'now',
     ): void {
         $record = new DailyStatsRecord();
         $record->testId = $test->id;
-        $record->date = (new DateTime())->format('Y-m-d');
+        $record->date = SiteTime::date(new DateTime($on));
         $record->variant = $variant;
         $record->goalType = $goalType;
         $record->impressions = $pageViews;

@@ -44,9 +44,6 @@ class NotificationService extends Component
     /** State key, with the test's ID: when the email about a result that can't be trusted was sent */
     public const DOUBT_SENT_KEY = 'doubtSent.';
 
-    /** In the email about a winner that can't be trusted: what to do */
-    private const CHECK_FIRST = "The test's results page says what to check.\n\n";
-
     /** In the email about a test that ended by itself without showing its winner, before the reason */
     private const NOT_SHOWN = "The test is set to show its winner to everyone, but that wasn't possible. ";
 
@@ -274,11 +271,13 @@ class NotificationService extends Component
             return;
         }
         $winner = self::label($stats, (string) $stats['winner']);
-        $body = str_replace(
-            self::CHECK_FIRST,
-            'The test is set to end by itself when a winner is found. That hasn\'t been done, because of this. If '
-                . "you're sure of the result, end the test yourself on its results page.\n\n",
-            $this->buildSignificanceEmailBody($test, $stats, $winner)
+        $body = $this->buildSignificanceEmailBody(
+            $test,
+            $stats,
+            $winner,
+            "The test is set to end by itself when a winner is found. That hasn't been done, because of this"
+                . ($stats['doubt']['reason'] === 'splitChanged' ? ': it will be once the result is clear' : '')
+                . ". If you're sure of the result, end the test yourself on its results page."
         );
 
         $this->sendOnce($test, "A/B test '{$test->name}' has a result to check", $body, 'winner held', true);
@@ -446,7 +445,7 @@ class NotificationService extends Component
             }
         } elseif ($stats['verdictReady']) {
             $body .= self::noWinner($stats) . self::pastWinner($stats) . "\n"
-                . (empty($stats['doubt']) ? '' : "Don't rely on this result yet. {$stats['doubt']['text']}\n");
+                . (empty($stats['doubt']) ? '' : "Don't rely on this result. {$stats['doubt']['text']}\n");
         } elseif (!empty($stats['unevenGoalSince'])) {
             $body .= 'No result could be called: a goal was added or changed and the traffic split changed during the '
                 . "test, so its versions can't be compared fairly.\n";
@@ -612,10 +611,26 @@ class NotificationService extends Component
     }
 
     /**
-     * Email body for a test with a winner
+     * Why a result is in doubt, and what to do about that as long as the test runs
      */
-    private function buildSignificanceEmailBody(Test $test, array $stats, string $winner): string
+    private static function doubt(array $stats): ?string
     {
+        return isset($stats['doubt'])
+            ? $stats['doubt']['text'] . (isset($stats['doubt']['advice']) ? " {$stats['doubt']['advice']}" : '')
+            : null;
+    }
+
+    /**
+     * Email body for a test with a winner
+     *
+     * @param string|null $ifInDoubt What a doubt about the result means for the test, if anything
+     */
+    private function buildSignificanceEmailBody(
+        Test $test,
+        array $stats,
+        string $winner,
+        ?string $ifInDoubt = null
+    ): string {
         // Against the winning (or best) variant
         $compared = Variant::isVariantKey($stats['winner'] ?? null)
             ? $stats['winner']
@@ -651,11 +666,12 @@ class NotificationService extends Component
                 . number_format($absoluteDiff, abs($absoluteDiff) < 0.01 ? 4 : 2) . ' pp';
         }
 
-        $doubt = $stats['doubt']['text'] ?? null;
+        $doubt = self::doubt($stats);
+        $ifInDoubt ??= isset($stats['doubt']['advice']) ? null : "The test's results page says what to check.";
         $body = $doubt === null
             ? "Your A/B test '{$test->name}' has a result you can act on.\n\n"
             : "By the numbers, your A/B test '{$test->name}' has a winner, but don't act on it yet.\n\n"
-                . $doubt . "\n\n" . self::CHECK_FIRST;
+                . $doubt . "\n\n" . ($ifInDoubt !== null ? "$ifInDoubt\n\n" : '');
 
         $body .= ($doubt === null ? 'WINNER' : 'AHEAD BY THE NUMBERS') . ": {$winner}\n";
         $body .= 'Confidence: '
@@ -776,7 +792,7 @@ class NotificationService extends Component
             $line .= "\n  The safety guardrail paused this test.";
         }
         if (!empty($stats['doubt'])) {
-            $line .= "\n  Warning: {$stats['doubt']['text']}";
+            $line .= "\n  Warning: " . self::doubt($stats);
         }
 
         if ($missedThankYou) {

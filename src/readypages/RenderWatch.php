@@ -100,6 +100,9 @@ final class RenderWatch
     /** Whether Craft was asked for the visitor's IP address for it */
     public bool $askedForIp = false;
 
+    /** ... or Commerce asked, which notes it in the cart whenever a page shows that: whether others did can't be told */
+    public bool $cartAskedForIp = false;
+
     /** Whether something failed on it, by the errors in Craft's log: a picture that can't be made just then is missing */
     public bool $hasErrors = false;
 
@@ -262,7 +265,7 @@ final class RenderWatch
         $this->drawn = $this->chance->drawn();
         $this->chance = $this->chance->next();
         $this->stopCollecting();
-        $this->askedForIp = self::wasAskedForIp();
+        $this->checkIp();
         $this->checkLog();
     }
 
@@ -315,7 +318,7 @@ final class RenderWatch
         }
         $this->checkResponse();
         $this->asked = $this->questions->asked();
-        $this->askedForIp = self::wasAskedForIp();
+        $this->checkIp();
         $this->drawn = $this->drawn === null || $drawn === null ? null : $this->drawn + $drawn;
         if ($this->hasReadElements(array_slice($this->statements(), $this->statementsOfPage))) {
             $this->tags = [...$this->tags, ...StartUp::allElements()];
@@ -331,10 +334,11 @@ final class RenderWatch
         return in_array($elements, array_merge([], ...$tables), true);
     }
 
-    /** (Commerce notes it in the cart whenever a page shows that) */
-    private static function wasAskedForIp(): bool
+    private function checkIp(): void
     {
-        return VisitorIp::wasAsked() && !ShoppingCart::wasFetched();
+        $wasAsked = VisitorIp::wasAsked();
+        $this->cartAskedForIp = $wasAsked && ShoppingCart::wasFetched();
+        $this->askedForIp = $wasAsked && !$this->cartAskedForIp;
     }
 
     private function checkLog(): void

@@ -246,7 +246,17 @@ final class Statistics
             return null;
         }
 
-        $difference = $convertedB / $visitorsB - $convertedA / $visitorsA;
+        return self::mixtureRatio($convertedB / $visitorsB - $convertedA / $visitorsA, $variance, $tau);
+    }
+
+    /**
+     * The same for any difference whose chance is known: its likelihood ratio
+     *
+     * @param float $variance Of the difference if there's none, above 0
+     * @param float $tau As for mixtureSprtRatio(), in the difference's own unit
+     */
+    public static function mixtureRatio(float $difference, float $variance, float $tau): float
+    {
         $tauSquared = $tau * $tau;
         $exponent = $difference ** 2 * $tauSquared / (2 * $variance * ($variance + $tauSquared));
 

@@ -55,6 +55,18 @@ class SegmentsService extends Component
     /** @var array{device: string, visitorType: string, campaign: string, source: string}|null */
     private ?array $currentGroups = null;
 
+    /** @var array<array-key, mixed>|null The parameters of the address the visitor came to, if it's not this request's */
+    private ?array $params = null;
+
+    /**
+     * The visitor came to this address: their page was a copy at Cloudflare, and this request only reports it
+     */
+    public function cameTo(string $url): void
+    {
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $this->params);
+        $this->currentGroups = null;
+    }
+
     /**
      * The current visitor's groups, from this request
      *
@@ -77,6 +89,7 @@ class SegmentsService extends Component
         }
 
         $firstVisit = $_COOKIE[self::FIRST_VISIT_COOKIE] ?? null;
+        $params = $this->params ?? $request->getQueryParams();
 
         return $this->currentGroups = [
             VisitorGroups::DIMENSION_DEVICE => VisitorGroups::device(
@@ -86,8 +99,8 @@ class SegmentsService extends Component
             VisitorGroups::DIMENSION_VISITOR_TYPE => VisitorGroups::visitorType(
                 is_string($firstVisit) ? $firstVisit : null
             ),
-            VisitorGroups::DIMENSION_CAMPAIGN => VisitorGroups::utmValue($request->getQueryParam('utm_campaign')),
-            VisitorGroups::DIMENSION_SOURCE => VisitorGroups::utmValue($request->getQueryParam('utm_source')),
+            VisitorGroups::DIMENSION_CAMPAIGN => VisitorGroups::utmValue($params['utm_campaign'] ?? null),
+            VisitorGroups::DIMENSION_SOURCE => VisitorGroups::utmValue($params['utm_source'] ?? null),
         ];
     }
 
@@ -524,6 +537,28 @@ class SegmentsService extends Component
             // Campaign and source tabs are hidden when no visitor arrived with the tag
             'hasTags' => !$isTag || $visitorsWithTag > 0,
         ];
+    }
+
+    /**
+     * The breakdown with its numbers only, for a test whose versions can't be compared within a group
+     * (StatsService::findBreakdownDoubt())
+     *
+     * @param array<string, array<string, mixed>> $breakdown As getBreakdown() gives it
+     * @return array<string, array<string, mixed>>
+     */
+    public static function withoutVerdicts(array $breakdown): array
+    {
+        $unsaid = ['verdict' => 'notCompared', 'verdictVariant' => null, 'verdictLabel' => null];
+        foreach ($breakdown as $dimension => ['rows' => $rows]) {
+            $breakdown[$dimension]['rows'] = array_map(
+                fn(array $row): array => in_array($row['verdict'], ['better', 'worse', 'noDifference'], true)
+                    ? $unsaid + $row
+                    : $row,
+                $rows
+            );
+        }
+
+        return $breakdown;
     }
 
     /**

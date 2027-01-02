@@ -237,6 +237,55 @@ class CommerceIntegrationTest extends Unit
         $this->assertNotNull($this->orderRow($test, $order));
     }
 
+    /**
+     * Their browser put them in the test, on a copy of the page from Cloudflare. Its report of that can be lost, or
+     * still be on its way when they buy.
+     */
+    public function testSomeoneTheServerHasntHeardOfYetIsCountedByTheirCookies(): void
+    {
+        $test = $this->createTest(['goals' => [Goal::TYPE_PURCHASE, Goal::TYPE_ADD_TO_CART]]);
+        [$cookie, $value] = ABTestCraft::getInstance()->assignment->cookieOf($test, 'variant');
+        $_COOKIE = ['_abtestcraft_vid' => $this->visitorId, $cookie => $value] + $_COOKIE;
+        try {
+            $order = $this->createCart(30.0);
+            $this->assertSame(1, $this->buyers($test, Goal::TYPE_ADD_TO_CART));
+            $this->assertTrue($this->cartLinked($order));
+            $this->complete($order);
+
+            $this->assertSame('variant', $this->orderRow($test, $order)['variant'] ?? null);
+            $this->assertSame(1, $this->buyers($test));
+            $this->assertCount(1, VisitorRecord::findAll(['testId' => $test->id]));
+
+            // Somebody else's cart, completed in their request, puts neither of them in a test
+            $other = $this->createTest();
+            [$others, $value] = ABTestCraft::getInstance()->assignment->cookieOf($other, 'variant');
+            $theirs = $this->createCart(30.0);
+            unset($_COOKIE[$cookie]);
+            $_COOKIE = ['_abtestcraft_vid' => StringHelper::UUID(), $others => $value] + $_COOKIE;
+            $this->complete($theirs);
+            $this->assertNull($this->orderRow($other, $theirs));
+            $this->assertCount(0, VisitorRecord::findAll(['testId' => $other->id]));
+        } finally {
+            unset($_COOKIE[$cookie], $_COOKIE[$others ?? '']);
+        }
+    }
+
+    /** ... also if this server put them in another test meanwhile */
+    public function testSomeoneItKnowsFromAnotherTestIsCountedByTheirCookiesToo(): void
+    {
+        $known = $this->createTest();
+        $this->assign($known);
+        $test = $this->createTest();
+        [$cookie, $value] = ABTestCraft::getInstance()->assignment->cookieOf($test, 'variant');
+        $_COOKIE[$cookie] = $value;
+        try {
+            $this->complete($this->createCart(30.0));
+        } finally {
+            unset($_COOKIE[$cookie]);
+        }
+        $this->assertSame([1, 1], [$this->buyers($known), $this->buyers($test)]);
+    }
+
     public function testVisitorsWithoutACookieOrALinkAreIgnored(): void
     {
         $test = $this->createTest();
@@ -1233,6 +1282,32 @@ class CommerceIntegrationTest extends Unit
         $this->assertSame(1, $this->buyers($test));
         $this->assertSame(1, $this->buyers($test, TrackingService::ANY_GOAL));
         $this->assertSame(1, $this->events($test), 'Counted once, not twice');
+    }
+
+    /** That someone was missed when they came isn't a goal. And it's still so without their order. */
+    public function testCancellingTheOnlyOrderOfSomeoneWhoWasMissedTakesBackTheBuyer(): void
+    {
+        $cancelled = $this->createStatus();
+        ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses = [$cancelled->uid];
+        $test = $this->createTest();
+        [$cookie, $value] = ABTestCraft::getInstance()->assignment->cookieOf($test, 'variant');
+        $_COOKIE = ['_abtestcraft_vid' => $this->visitorId, $cookie => $value] + $_COOKIE;
+        $order = $this->createCart(30.0);
+        try {
+            $this->complete($order);
+        } finally {
+            unset($_COOKIE[$cookie]);
+        }
+        $counts = fn(): array => [
+            $this->buyers($test),
+            $this->buyers($test, TrackingService::ANY_GOAL),
+            ABTestCraft::getInstance()->stats->getSummaryStats($test)['missedVisitors']['variant'],
+        ];
+        $this->assertSame([1, 1, 1], $counts());
+
+        $this->changeStatus($order, $cancelled);
+
+        $this->assertSame([0, 0, 1], $counts());
     }
 
     /**

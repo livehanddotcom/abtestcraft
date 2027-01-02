@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace livehand\abtestcraft\readypages;
 
+use yii\caching\CacheInterface;
+
 /**
  * What's known about one of a test's versions at one address: the pages visitors were seen to get, and what those
  * were made from
@@ -54,6 +56,14 @@ final class KnownVersion
             'read' => $this->read,
             'notes' => $this->notes,
         ];
+    }
+
+    /** Whether nothing its pages were made from changed since, as far as this cache was told */
+    public function isCurrent(CacheInterface $cache): bool
+    {
+        return $this->sources !== null
+            && $this->sources->hasSameFiles() !== false
+            && $this->sources->isCurrent($cache->multiGet($this->sources->keys($cache)));
     }
 
     /** Something the pages were made from changed */

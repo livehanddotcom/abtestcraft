@@ -90,6 +90,50 @@ final class TraitsTest extends Unit
         $this->assertNotSame($answers[Questions::UNNOTICED], $other[Questions::UNNOTICED], 'One came from an ad');
     }
 
+    /**
+     * A copy for everyone who's new is a page that some of them got in a browser. What's sent by hand can give someone
+     * another one: a part of it, one without its scripts, one whose links go to their own site.
+     */
+    public function testWhoIsNewAndOpenedThePageInABrowser(): void
+    {
+        $new = fn(array $headers = [], array $cookies = [], string $query = '', array $server = []) => $this->traits(
+            $headers + ['sec-fetch-dest' => 'document'],
+            $cookies,
+            $query,
+            server: $server,
+            address: ['https://www.example.com', 'www.example.com'],
+        )->new;
+        $this->assertSame(['plain', 'with parameters'], [$new(), $new(query: 'utm_source=mail')]);
+        $usual = [
+            ['sec-fetch-mode' => 'navigate', 'sec-fetch-site' => 'none', 'sec-ch-ua-mobile' => '?1', 'dnt' => '1'],
+            // (What's in between adds, and web servers)
+            ['x-forwarded-host' => 'www.example.com', 'x-forwarded-port' => '443', 'front-end-https' => 'on'],
+            ['x-original-host' => 'WWW.example.com:443', 'x-forwarded-port' => '80', 'content-type' => ''],
+            ['x-forwarded-host' => 'www.example.com, 10.0.0.1:8080', 'cf-ray' => '8f3b21c9d0e1-IAD'],
+        ];
+        foreach ($usual as $headers) {
+            $this->assertSame('plain', $new($headers), json_encode($headers));
+        }
+
+        $this->assertSame(['', ''], [$new(['sec-fetch-dest' => 'empty']), $new(['sec-fetch-dest' => ''])]);
+        $byHand = [
+            ['sec-fetch-mode' => 'cors'],
+            ['x-requested-with' => 'XMLHttpRequest'], ['hx-request' => 'true'], ['turbo-frame' => 'main'],
+            ['x-registered-js-files' => 'aabbccde'], ['x-craft-token' => 'abc'], ['content-type' => 'application/json'],
+            ['origin' => 'https://www.example.com'], ['authorization' => 'Basic YTpi'], ['x-http-method-override' => 'HEAD'],
+            ['x-forwarded-host' => 'elsewhere.example'], ['x-forwarded-host' => 'elsewhere.example, www.example.com'],
+            ['x-original-host' => 'www.example.com:8443'], ['x-forwarded-port' => '8443'], ['front-end-https' => 'off'],
+        ];
+        foreach ($byHand as $headers) {
+            $this->assertSame('', $new($headers), json_encode($headers));
+            // (Those that Craft doesn't pass on, the site's own code can still see)
+            $name = 'HTTP_' . strtoupper(strtr((string) key($headers), '-', '_'));
+            $this->assertSame('', $new(server: [$name => current($headers)]), $name);
+        }
+        $this->assertSame('', $new(cookies: ['theme' => 'dark']));
+        $this->assertSame('', $new(cookies: ['PHPSESSID' => '8f3b21c9d0e1']));
+    }
+
     /** `access=granted` typed by hand isn't what the site gave a visitor who may see it */
     public function testWhatCraftSignedIsAnotherValue(): void
     {
@@ -147,6 +191,28 @@ final class TraitsTest extends Unit
         $this->assertContains('GA1.1.1234567890.1703700000', $visit->secrets);
     }
 
+    /** One that isn't known sends everyone who has it the ordinary way, on every page and without a word */
+    public function testTheCookiesOfCommonToolsDoNotSetVisitorsApart(): void
+    {
+        $cookies = static fn(string $id) => [
+            // Google Analytics through Cloudflare's Zaraz: for the browser, and for its session
+            'cfz_google-analytics_v4' => '{"nzcr_ga4":{"v":"' . $id . '","e":1798790400000}}',
+            'cfzs_google-analytics_v4' => '{"nzcr_ga4sid":{"v":"' . $id . '"}}',
+            '_lo_uid' => "$id-1767000000000-8a7b", 'mf_user' => "1$id", 'mf_7a1534bb' => "$id.-1", '_hp5_meta.1234' => $id,
+            'stg_returning_visitor' => "Thu, 31 Dec 2026 10:00:00 GMT $id", 'nmstat' => $id, 'QSI_HistorySession' => "/~$id",
+            'prism_90123456' => $id, '__ss_tk' => $id, 'wc_visitor' => "77812-$id", 'ubvt' => $id, 'olfsk' => "olfsk$id",
+            '_ALGOLIA' => "anonymous-$id", 'muxData' => "mux_viewer_id=$id&msn=0.123456789", '_li_id.a1b2' => "$id.1767000000",
+            'aws-waf-token' => "$id:EQoAx", 'TSPD_101' => $id, '__cfwaitingroom_shop' => $id, 'NSC_wjq_xxx' => $id,
+            'kndctr_8AD56F28_AdobeOrg_identity' => "CiY$id", '_evga_a1b2' => '{"uuid":"' . $id . '"}', 'sliguid' => $id,
+            '__q_state_37pXYrro6wCZbsU7' => "eyJ1dWlkIjoi$id", '_its.4711' => '{"vid":"' . $id . '"}', '_reb2buid' => $id,
+            'cb_anonymous_id' => "\"$id\"", 'sib_cuid' => $id, '_aw_m_4711' => "4711_1767000000_$id", 'gclid' => "Cj0K$id",
+        ];
+        $visit = $this->traits([], $cookies('8f3b21c9d0e1'));
+        $this->assertNull($visit->refusal);
+        $this->assertSame($visit->values, $this->traits([], $cookies('9a4c32d0e1f2'))->values);
+        $this->assertSame([], array_diff($cookies('8f3b21c9d0e1'), $visit->secrets), 'A page with one in it is theirs');
+    }
+
     public function testAnIdNobodyKnowsSendsTheVisitorTheOrdinaryWay(): void
     {
         $this->assertSame('cookie customer', $this->traits([], ['customer' => '8f3b21c9d0'])->refusal);
@@ -164,6 +230,36 @@ final class TraitsTest extends Unit
         $this->assertNotSame($harmless('shoes')->values, $harmless('hats')->values, 'As short as a word it still counts');
         $this->assertSame($harmless('1234567890')->values, $harmless('9876543210')->values);
         $this->assertArrayHasKey('header x-cust*', $harmless('shoes')->values);
+    }
+
+    /** A CDN's secret for the site's server, a machine's name: where each request has one, no page would be ready */
+    public function testAnIdInAHeaderThatManyHaveTheSameCountsAsItIs(): void
+    {
+        $asked = [];
+        $isCommon = static function (string $name, string $value) use (&$asked): bool {
+            $asked[] = "$name: $value";
+
+            return $value !== '1b7e42a9c3';
+        };
+        $with = fn(string $id, array $headers = [], array $cookies = []) => $this->traits(
+            $headers + ['x-origin-verify' => $id, 'x-plain' => 'yes', 'cf-ray' => "$id-IAD"],
+            $cookies,
+            isCommon: $isCommon,
+        );
+        $visit = $with('8f3b21c9d0');
+        $this->assertNull($visit->refusal);
+        $this->assertSame('8f3b21c9d0', $visit->answers['header x-origin-verify']);
+        $this->assertNotContains('8f3b21c9d0', $visit->secrets, 'Everyone they share a page with has the same');
+        $this->assertSame($visit->values, $with('8f3b21c9d0')->values);
+        $this->assertNotSame($visit->values, $with('9a4c32d0e1')->values);
+        $this->assertNotSame($visit->values, $this->traits(['x-plain' => 'yes', 'cf-ray' => '8f3b21c9d0-IAD'])->values);
+
+        $this->assertSame('header x-origin-verify', $with('1b7e42a9c3')->refusal);
+        $this->assertSame('cookie customer', $with('8f3b21c9d0', cookies: ['customer' => '8f3b21c9d0'])->refusal);
+        $asked = [];
+        $visit = $with('8f3b21c9d0', ['x-customer' => '1b7e42a9c3', 'x-more' => '9a4c32d0e1']);
+        $this->assertSame('header x-customer', $visit->refusal);
+        $this->assertSame(['x-customer: 1b7e42a9c3'], $asked, 'Once they get a page of their own, the rest doesn’t matter');
     }
 
     /**
@@ -192,6 +288,12 @@ final class TraitsTest extends Unit
         $headers = fn(string $id, string $ip) => [
             'cf-ray' => "$id-IAD", 'x-forwarded-for' => "$ip, 10.0.0.1", 'x-request-id' => $id, 'cf-connecting-ip' => $ip,
             'x-forwarded-proto' => 'https', 'x-varnish' => (string) hexdec(substr($id, 0, 4)), 'cdn-loop' => 'cloudflare',
+            // (Each end of a Cloudflare Tunnel names itself, anew every time it starts)
+            'cf-warp-tag-id' => "$id-4b1c-9d5e-0a7f3c2b6e18",
+            // (HAProxy's own example for `unique-id-header`)
+            'x-unique-id' => "$id-7c3e-a1b2-c3d4e5f60718",
+            // (What Cloudflare adds with 0-RTT on, and what a site behind Vercel's or Netlify's rewrites gets)
+            'cf-0rtt-unique' => "$id$id", 'x-vercel-id' => "iad1::fra1::$id", 'x-nf-client-connection-ip' => $ip,
         ];
         $visit = $this->traits($headers('8f3b21c9d0e1', '203.0.113.7'), ip: '203.0.113.7');
         $other = $this->traits($headers('9a4c32d0e1f2', '198.51.100.23'), ip: '198.51.100.23');
@@ -201,6 +303,9 @@ final class TraitsTest extends Unit
         $this->assertContains('203.0.113.7', $visit->secrets);
         $this->assertContains('8f3b21c9d0e1', $visit->secrets);
         $this->assertContains(self::CHROME, $visit->secrets);
+
+        $early = $this->traits(['early-data' => '1'] + $headers('8f3b21c9d0e1', '203.0.113.7'), ip: '203.0.113.7');
+        $this->assertSame($visit->values, $early->values, 'That a request came ahead of its connection says nothing');
     }
 
     public function testAProxyRepeatingTheAddressSaysNothingNew(): void
@@ -350,10 +455,72 @@ final class TraitsTest extends Unit
         }
     }
 
+    /**
+     * As each service writes its links: what's another for everyone (*) doesn't count, the rest does
+     *
+     * @return array<string, array{string, string, string}>
+     */
+    public static function linksOfServices(): array
+    {
+        return [
+            'ActiveCampaign' => [
+                'utm_campaign=spring&vgo_ee=*',
+                'GKJdS8f2kq9VbN%2BXhF3tR7wLm0%3D%3D%3AE7mPq1ZsD4cY8uJ', 'b7RtY3wQz8XcKe%2FLm5nVp2HsAg%3D%3D%3AQz8Xc2TfB6yN1iO',
+            ],
+            'Drip' => ['__s=*', 'x7k2m9q4w8e5r1t6y3u0', 'p3o8i2u7y1t6r4e9w5q0'],
+            'Kit' => ['ck_subscriber_id=*', '2841957306', '2841957399'],
+            'beehiiv' => ['utm_source=news.example.com&_bhlid=*', str_repeat('3f9a', 10), str_repeat('c07d', 10)],
+            'Klaviyo' => ['_kx=*', 'dGhpcyBpcyAx.UkQ2Vb', 'YW5vdGhlciAy.UkQ2Vb'],
+            'Klaviyo, before' => ['_ke=*', 'eyJrbF9lbWFpbCI6ICJhQGIuY2gifQ%3D%3D', 'eyJrbF9lbWFpbCI6ICJjQGQuY2gifQ%3D%3D'],
+            'Emarsys' => ['sc_src=email_2469034&sc_lid=153628&sc_uid=*&sc_llid=88', 'jJDHNMAcz2', 'qK4TtWbe9x'],
+            'Emarsys, the address' => ['sc_src=email_2469034&sc_eh=*', '7d2c61aa09f3b8e41', '19b0e5c7734fd2a81'],
+            'Salesforce' => ['sfmc_id=*&sfmc_activityid=0d5f6a7c-6a7b-4f0e-9c3d-1b2a3c4d5e6f', '184467440', '184467551'],
+            'Salesforce, before' => ['et_rid=*&et_cid=2718281', '314159265', '358979323'],
+            'Eloqua' => [
+                'elqTrackId=0A2F8C61D7E94B35A1C60F7E2D3B4958&elq=*&elqaid=1201&elqat=1&elqCampaignId=77&elqak=8A*',
+                str_repeat('8d1e', 8), str_repeat('40bf', 8),
+            ],
+            'SharpSpring' => [
+                'ss_source=sscampaigns&ss_campaign_id=6193c4e3a5a2&ss_campaign_name=Spring&ss_email_id=*',
+                '6193d0a1b2c3', '6193d0f4e5a6',
+            ],
+            'Blueshift' => [
+                'bsft_eid=7c9e6679-7425-40de-944b-e07fc1f90ae7&bsft_uid=*&bsft_clkid=0*&bsft_mid=1*&bsft_ek=2026-12-31T08',
+                '4f3c2b1a-9d8e-4c7b-a6f5-0e1d2c3b4a59', 'a1b2c3d4-0f9e-4d8c-b7a6-95847362514f',
+            ],
+            'Piano' => ['at_medium=email&at_campaign=spring&at_recipient_id=459386-*', '1c5f0d2e8b7a', '9e3b4d6f0a1c'],
+            'Nextdoor' => ['utm_medium=ads&ndclid=*', '8b1f0c2d7e6a4935', 'c4e27a90b3d1586f'],
+            'Quora' => ['qclid=*', 'AeQ1Yv2Hf7Kp', 'AeZ9Rw4Lc6Mn'],
+            'Yandex' => ['ysclid=*', 'l8f2k5m1x9834571206', 'm0c7t3q6z4419280357'],
+            'CJ' => ['cjevent=*&cjdata=MXxOfDB8WXww', '5b1f0c2d7e6a11ee', 'c4e27a90b3d111ee'],
+            'Rakuten' => ['ranMID=2417&ranEAID=TnL5&ranSiteID=TnL5.*', 'HPStwNw4xRt', 'KqLz81mVbe2'],
+        ];
+    }
+
+    /** @dataProvider linksOfServices */
+    public function testAPersonsIdInALinkDoesNotSetThemApart(string $link, string $one, string $other): void
+    {
+        $from = fn(string $query, string $id) => $this->traits([], [], str_replace('*', $id, $query));
+        $visit = $from($link, $one);
+
+        $this->assertNull($visit->refusal);
+        $this->assertNotSame([], $visit->secrets);
+        $this->assertSame($visit->values, $from($link, $other)->values);
+        // (Whoever has the same ID is the same person)
+        $this->assertSame([], array_intersect($visit->ids, $from($link, $other)->ids));
+        foreach (preg_grep('/\*/', explode('&', $link), PREG_GREP_INVERT) as $pair) {
+            $changed = str_replace($pair, "{$pair}7", $link);
+            $this->assertNotSame($visit->values, $from($changed, $one)->values, $pair);
+        }
+    }
+
     /** A landing page can be made for one campaign: its number isn't an ID like the click's */
     public function testACampaignsNumberCounts(): void
     {
-        foreach (['gad_campaignid', 'mc_cid', 'hsa_cam', 'utm_id', 'utm_campaign', '_hsmi', 'mtm_campaign'] as $name) {
+        foreach ([
+            'gad_campaignid', 'mc_cid', 'hsa_cam', 'utm_id', 'utm_campaign', '_hsmi', 'mtm_campaign', 'campaignid',
+            'adgroupid', 'at_campaign', 's_cid', 'cmpid', 'itm_campaign',
+        ] as $name) {
             $visits = array_map(fn(string $id) => $this->traits([], [], "$name=$id"), ['21234567890', '29876543210']);
             $this->assertNull($visits[0]->refusal, $name);
             $this->assertNotSame($visits[0]->values, $visits[1]->values, $name);
@@ -389,6 +556,22 @@ final class TraitsTest extends Unit
         $list = fn(string $categories, string $id) => $answers('cc_cookie', '{"categories":[' . $categories . '],"consentId":"' . $id . '"}');
         $this->assertSame($list('"necessary"', '8f3b21c9')->values, $list('"necessary"', '9a4c32d0')->values);
         $this->assertNotSame($list('"necessary"', '8f3b21c9')->values, $list('"necessary","analytics"', '8f3b21c9')->values);
+
+        // There's no end to banners, but nearly all of them say what they are
+        $said = fn(string $name, string $id, string $no = 'false') => $answers(
+            $name,
+            '{"id":"' . $id . '","necessary":true,"statistics":true,"preferences":' . $no . ',"marketing":' . $no . '}',
+        );
+        foreach ([
+            'cf_consent', 'mtm_cookie_consent', 'CookieInformationConsent', 'eupubconsent-v2', 'cookie_consent_level',
+            'ccm_consent', 'CookieControl', '__hs_cookie_cat_pref', 'ppms_privacy_1234',
+        ] as $name) {
+            $yes = $said($name, '8f3b21c9d0');
+            $this->assertNull($yes->refusal, $name);
+            $this->assertSame($yes->values, $said($name, '9a4c32d0e1')->values, $name);
+            $this->assertNotSame($yes->values, $said($name, '8f3b21c9d0', 'true')->values, $name);
+        }
+        $this->assertNotSame($answers('age_consent', '1')->values, $answers('age_consent', '0')->values);
 
         // An analytics tool's flags aren't answers
         $session = fn(string $value) => $answers('_hjSession_123', $value)->values;

@@ -40,6 +40,13 @@ final class Decision
     public const REFUSED = 'refused';
     /** An editor previewing a version: shown, not assigned or counted */
     public const EDITOR_PREVIEW = 'editorPreview';
+    /** The plugin's own look at a version (cloudflare\ProbeVisit): the page its visitors get, not assigned or counted */
+    public const CHECKED = 'checked';
+    /**
+     * Someone new whose browser puts them in the test (cloudflare\FirstCopies): their version, not assigned or counted.
+     * If the page has no room for the script that does it, commit() does.
+     */
+    public const JOINING = 'joining';
     /** Bots, previews, control panel users, visitors without consent: the original, nothing written but cookie removal */
     public const EXCLUDED = 'excluded';
     /** Someone the test may show a version to: commit() turns it into IN_TEST, NOT_JOINING or SWITCHED_OFF */
@@ -116,7 +123,7 @@ final class Decision
         }
 
         return match ($this->kind) {
-            self::IN_TEST => $this->version,
+            self::IN_TEST, self::CHECKED, self::JOINING => $this->version,
             self::EXCLUDED, self::NOT_JOINING, self::SWITCHED_OFF => self::UNCOUNTED,
             default => null,
         };

@@ -574,6 +574,59 @@ class FrontEndIntegrationTest extends Unit
     }
 
     /**
+     * R57-C2-F1: they keep the version for when they're let in. Until then, nothing they do is for the test: they
+     * haven't seen it. Their cookie was taken for one that a page from Cloudflare gives to those who have.
+     *
+     * @dataProvider whoIsTurnedAway
+     */
+    public function testWhatSomeoneDoesAfterAPageTurnedThemAwayIsntCounted(string $gate, bool $isInAnotherTest): void
+    {
+        $cookies = [];
+        $other = null;
+        if ($isInAnotherTest) {
+            $pages = $this->pages;
+            $this->pages['original-page'] = $this->guidePage('Another original');
+            $this->pages['variant-page'] = $this->guidePage('Another variant');
+            $other = $this->createTest();
+            $cookies = $this->get('/' . $this->pages['original-page']->uri)['cookies'];
+            $this->pages = $pages;
+        }
+        $test = $this->createTest(['trafficSplit' => 100]);
+        $goals = function (array $cookies) use ($test): array {
+            $this->post('/actions/abtestcraft/track/page', ['url' => "$this->baseUrl/pages/contact"], $cookies);
+            $click = ['testHandle' => $test->handle, 'conversionType' => Goal::TYPE_PHONE];
+            $this->post('/actions/abtestcraft/track/convert', $click, $cookies);
+
+            return [
+                $this->visitorCount($test), $this->dailyVisitors($test)['variant'],
+                $this->convertedVisitors($test, Goal::TYPE_PAGE), $this->convertedVisitors($test, Goal::TYPE_PHONE),
+            ];
+        };
+
+        $away = $this->get("/pages/original-page?gate=$gate", $cookies);
+        $this->assertNotSame(200, $away['status']);
+        $this->assertSame([0, 0, 0, 0], $goals($away['cookies']));
+        if ($other !== null) {
+            $this->assertSame([1, 1], [$this->visitorCount($other), $this->convertedVisitors($other, Goal::TYPE_PAGE)]);
+        }
+
+        $seen = $this->get('/pages/original-page', $away['cookies']);
+        $this->assertSame('Variant page', $this->title($seen));
+        $this->assertSame([1, 1, 1, 1], $goals($seen['cookies']));
+    }
+
+    /** @return array<string, array{string, bool}> */
+    public static function whoIsTurnedAway(): array
+    {
+        return [
+            'sent to another page' => ['redirect', false],
+            'asked to log in' => ['login', false],
+            'told there is no page' => ['404', false],
+            'someone who is in another test' => ['redirect', true],
+        ];
+    }
+
+    /**
      * R21-R-A: a template that shows something and stops with a plain `{% exit %}` did show the visitor the page. They
      * were never counted, not even when they came back, and their conversions were.
      */

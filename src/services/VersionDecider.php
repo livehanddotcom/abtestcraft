@@ -140,6 +140,9 @@ class VersionDecider extends Component
                 return $this->commitGroupWinner($decision);
             case Decision::VISITOR:
                 break;
+            case Decision::JOINING:
+                $decision = $decision->with(['kind' => Decision::VISITOR, 'mayJoin' => true]);
+                break;
             default:
                 return $decision;
         }
@@ -392,10 +395,19 @@ class VersionDecider extends Component
             return $decision(Decision::EDITOR_PREVIEW, 'An editor\'s preview', ['version' => $previewVariant]);
         }
 
+        $checked = $plugin->cloudflareCopies->check()?->versionOf($test);
+        if ($checked !== null) {
+            return $decision(Decision::CHECKED, 'The plugin\'s own look at a version', ['version' => $checked]);
+        }
+
         // Previews, bots, control panel users and visitors without consent see the control, with no assignment,
         // cookies or impression
         if ($filter->shouldExcludeRequest()) {
             return $decision(Decision::EXCLUDED, 'Not a visitor the test counts');
+        }
+        $joining = $plugin->cloudflareFirstCopies->versionJoined($test, $cascade !== null);
+        if ($joining !== null) {
+            return $decision(Decision::JOINING, 'New, and put in the test by their browser', ['version' => $joining]);
         }
 
         // Nobody joins on a page shown in answer to a form they sent (its errors, its next step): someone who had

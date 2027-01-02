@@ -705,12 +705,14 @@ class PermissionsIntegrationTest extends Unit
         [$page, $other] = $this->twoPagesInOneSection();
         Craft::$app->getUser()->setIdentity($this->admin());
         $save = function(array $guardrail) use ($page, $other): ?Test {
+            $handle = 'guardGoal' . StringHelper::randomString(4);
             $this->post('save', [
-                'name' => 'Guardrail goal ' . StringHelper::randomString(4), 'handle' => 'guardGoal' . StringHelper::randomString(4),
+                'name' => 'Guardrail goal ' . StringHelper::randomString(4), 'handle' => $handle,
                 'controlEntryId' => $page->id, 'variantType' => Test::VARIANT_TYPE_ENTRY, 'variantEntryId' => $other->id,
                 'goals' => [Goal::TYPE_FORM => ['isEnabled' => '1', 'goalType' => Goal::TYPE_FORM, 'mode' => 'smart']],
                 'guardrail' => $guardrail + ['drop' => '25', 'confidence' => '0.99'],
             ], false);
+            array_push($this->testIds, ...array_map(intval(...), TestRecord::find()->select(['id'])->where(['handle' => $handle])->column()));
 
             return Craft::$app->getUrlManager()->getRouteParams()['test'] ?? null;
         };
@@ -1351,7 +1353,9 @@ class PermissionsIntegrationTest extends Unit
     {
         $siteId = Craft::$app->getSites()->getPrimarySite()->id;
         $bySection = [];
-        foreach (Entry::find()->siteId($siteId)->status(null)->uri(':notempty:')->limit(200)->all() as $entry) {
+        // (Not the home page, if it's in a section with others: every address of the site starts with its own)
+        $uri = ['and', ':notempty:', 'not ' . Entry::HOMEPAGE_URI];
+        foreach (Entry::find()->siteId($siteId)->status(null)->uri($uri)->limit(200)->all() as $entry) {
             $section = $entry->getSection();
             if ($section && $section->type !== 'single') {
                 $bySection[$section->id][] = $entry;

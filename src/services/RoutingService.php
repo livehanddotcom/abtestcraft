@@ -203,6 +203,11 @@ class RoutingService extends Component
             case Decision::EDITOR_PREVIEW:
                 $this->isEditorPreview = true;
                 break;
+            case Decision::CHECKED:
+                break;
+            case Decision::JOINING:
+                $plugin->cloudflareFirstCopies->joinAtTheEnd($decision);
+                break;
             case Decision::EXCLUDED:
                 // The original; visitors who withdrew consent also lose their cookies
                 return $plugin->decider->commit($decision);

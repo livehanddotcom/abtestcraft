@@ -619,12 +619,14 @@ final class ReadyPagesCachesIntegrationTest extends Unit
             }],
             // (Craft fails: newer ones before it's saved, others after that)
             'of an entry' => [static function (self $test): string {
-                $id = (int) $test->pages['variant-page']->id;
+                $page = $test->pages['variant-page'];
                 try {
-                    $test->changeTitle($id, 'Edited');
+                    $test->changeTitle((int) $page->id, 'Edited');
                     $test->fail('Without the cache?');
                 } catch (DbException) {
-                    return (new Query())->select('title')->from(Table::ELEMENTS_SITES)->where(['elementId' => $id])->scalar();
+                    $where = ['elementId' => $page->id, 'siteId' => $page->siteId];
+
+                    return (new Query())->select('title')->from(Table::ELEMENTS_SITES)->where($where)->scalar();
                 }
             }],
         ];

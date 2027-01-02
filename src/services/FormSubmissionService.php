@@ -132,19 +132,8 @@ class FormSubmissionService extends Component
             return 0; // never assigned to a test
         }
 
-        $testIds = (new Query())
-            ->select(['testId'])
-            ->from('{{%abtestcraft_visitors}}')
-            ->where(['visitorId' => $visitorId])
-            ->column();
-
         $counted = 0;
-        foreach ($testIds as $testId) {
-            $test = ABTestCraft::getInstance()->tests->getTestById((int) $testId);
-            if (!$test || !$test->isRunning()) {
-                continue;
-            }
-
+        foreach (ABTestCraft::getInstance()->assignment->findTests($visitorId) as [$test]) {
             $goal = ABTestCraft::getInstance()->goals->getGoalByTestAndType((int) $test->id, Goal::TYPE_FORM);
             if (!$goal || !$goal->isEnabled || !$goal->isSmartMode()) {
                 continue;

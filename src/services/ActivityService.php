@@ -16,6 +16,7 @@ use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\ResultFacts;
+use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\helpers\VisitorRequest;
 use livehand\abtestcraft\jobs\RecordActivityJob;
 use livehand\abtestcraft\models\Activity;
@@ -35,6 +36,9 @@ use livehand\abtestcraft\records\TestRecord;
  */
 class ActivityService extends Component
 {
+    /** What a change of the traffic split is called in the history */
+    public const TRAFFIC_SPLIT = 'Traffic split';
+
     /**
      * What's making things happen when no person is (Activity::BY_*): set
      * around scheduled starts, the guardrail and the winner rule, which can
@@ -236,7 +240,7 @@ class ActivityService extends Component
                     : [],
             ],
             'trafficSplit' => [
-                'label' => 'Traffic split',
+                'label' => self::TRAFFIC_SPLIT,
                 'value' => implode(', ', array_map(
                     fn(string $key, int $share) => $share . '% ' . lcfirst($test->getVersionLabel($key)),
                     array_keys($test->getTrafficShares()),
@@ -510,7 +514,56 @@ class ActivityService extends Component
      */
     public function splitChangedAt(Test $test): ?DateTime
     {
-        return $this->changesSinceStart($test, 'Traffic split')[0][0] ?? null;
+        return $this->changesSinceStart($test, self::TRAFFIC_SPLIT)[0][0] ?? null;
+    }
+
+    /**
+     * Each traffic split a test has had, the one of now first
+     *
+     * @return non-empty-array<array{from: int, to: int, shares: array<string, int>|null}> From its first second to the
+     *     next one's, and each version's share in percent: null if the history doesn't tell
+     */
+    public function splitsOf(Test $test): array
+    {
+        $splits = [];
+        $to = PHP_INT_MAX;
+        $shares = $test->getTrafficShares();
+        $versions = array_keys($shares);
+        foreach ($this->changesSinceStart($test, self::TRAFFIC_SPLIT) as [$at, $change]) {
+            $splits[] = ['from' => $at->getTimestamp(), 'to' => $to, 'shares' => $shares];
+            $to = $at->getTimestamp();
+            // "50% original, 30% variant A, 20% variant B" (describeSettings())
+            preg_match_all('/(\d+)%/', (string) ($change['from'] ?? ''), $before);
+            $isKnown = count($before[1]) === count($versions);
+            $shares = $isKnown ? array_combine($versions, array_map('intval', $before[1])) : null;
+        }
+        $splits[] = ['from' => 0, 'to' => $to, 'shares' => $shares];
+
+        return $splits;
+    }
+
+    /**
+     * The traffic split on some days, by the site's clock
+     *
+     * @param string[] $dates
+     * @return array<string, array<string, int>> By date, without the days it was changed on and those the history
+     *     doesn't tell it of
+     */
+    public function splitsOn(Test $test, array $dates): array
+    {
+        $splits = $this->splitsOf($test);
+        $found = [];
+        foreach ($dates as $date) {
+            $midnight = new DateTime($date, SiteTime::zone());
+            [$start, $end] = [$midnight->getTimestamp(), $midnight->modify('+1 day')->getTimestamp()];
+            foreach ($splits as ['from' => $from, 'to' => $to, 'shares' => $shares]) {
+                if ($shares !== null && $from <= $start && $to >= $end) {
+                    $found[$date] = $shares;
+                }
+            }
+        }
+
+        return $found;
     }
 
     /**

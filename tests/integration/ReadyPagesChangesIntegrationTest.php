@@ -1290,14 +1290,17 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->assertIsntReadyForTwoMinutes();
     }
 
-    /** ... also when it keeps entries by itself: what Craft tells when one changes doesn't reach those */
+    /**
+     * ... also when it keeps entries by itself: what Craft tells when one changes doesn't reach those. (An entry in any
+     * state, as a query for live ones has the current minute in it: it would be another one a moment later.)
+     */
     public function testAnEntryTheSiteKeepsIsntOldForLonger(): void
     {
         $page = $this->guidePage('first');
         $this->keepReady();
         $this->keepAgain([], sprintf(
             'Craft::$app->onInit(function () { $title = Craft::$app->getDb()->cache('
-                . 'static fn() => \craft\elements\Entry::find()->id(%d)->one()->title, %d);'
+                . 'static fn() => \craft\elements\Entry::find()->id(%d)->status(null)->one()->title, %d);'
                 . ' Craft::$app->getView()->getTwig()->addGlobal("kept", $title); });',
             $page->id,
             $this->now() - time() + 120,
@@ -1545,17 +1548,20 @@ final class ReadyPagesChangesIntegrationTest extends Unit
         $this->keepReady();
         $this->createTest(['trafficSplit' => 100]);
         $id = (int) $this->pages['variant-page']->id;
-        // (It's put back after the test)
-        $this->changeTitle($id, 'Not migrated yet');
         $this->makeReady();
         $this->assertTrue(self::isReady($this->visit(1)));
 
         $migrator = Craft::$app->getContentMigrator();
+        // (In every language)
+        $titles = (new Query())->select(['title', 'id'])->from(Table::ELEMENTS_SITES)->where(['elementId' => $id])->indexBy('id')->column();
         try {
             $migrator->migrateUp(new ContentMigration($id, 'Migrated'));
             $this->assertSame('Migrated', $this->title($this->visit(2)));
         } finally {
             $migrator->removeMigrationHistory('ContentMigration');
+            foreach ($titles as $row => $title) {
+                Db::update(Table::ELEMENTS_SITES, ['title' => $title], ['id' => $row], [], false);
+            }
         }
     }
 

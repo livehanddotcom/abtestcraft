@@ -13,6 +13,7 @@ namespace livehand\abtestcraft\readypages;
  * the page the ordinary way first), but never less:
  * - a value a person or a site chose ("popup=closed", "de", "b2b") counts as it is, and so does a campaign's;
  * - an ID or a time from a tool no page is made from (KnownNames) counts as being there, and the page mustn't have it;
+ * - a header's ID that many visitors have the same (CommonHeaders) counts as it is, too;
  * - any other ID, and any parameter that isn't an ad's, sends the visitor the ordinary way.
  *
  * Anyone can make up a cookie or a header. So what's said here about a value instead of the value itself can't be sent
@@ -22,6 +23,10 @@ final class Traits
 {
     /** Shorter values are in any page by chance: they can't be looked for in it */
     public const SEARCHABLE = 8;
+
+    /** What Craft takes a browser for (Questions::isMobile()): the trait `mobile` */
+    public const COMPUTER = '00';
+    public const PHONE = '11';
 
     /** Stands for an ID that's left out. No browser sends one: a visit with a `\0` in it goes the ordinary way. */
     private const AN_ID = "\0";
@@ -36,6 +41,9 @@ final class Traits
 
     /** The campaign: a trait of its own, and any page can look at it without that being noticed */
     private const CAMPAIGN = ['utm_source', 'utm_medium', 'utm_campaign'];
+
+    /** The trait that says which parameters the address has, whatever is in them */
+    private const PARAMETERS = 'parameters';
 
     /** Craft's request looks at these without its headers: `authUser`, `contentType` */
     private const PAST_HEADERS = ['AUTH_TYPE', 'PHP_AUTH_USER', 'PHP_AUTH_PW', 'PHP_AUTH_DIGEST', 'CONTENT_TYPE'];
@@ -60,6 +68,12 @@ final class Traits
     /** What sends them the ordinary way, if anything: `cookie x`, `parameter x` or `header x` */
     public ?string $refusal = null;
 
+    /**
+     * For someone who's new to the site and opened the page in a browser: which link they followed (link()). All of
+     * them have the same page to expect, or it asks for more about them, and that's noticed. '' for anybody else.
+     */
+    public readonly string $new;
+
     /** @var array<string, array<array-key, string>> By trait: what's in it, by name */
     private array $parts = ['place' => [], 'headers' => [], 'server' => [], 'cookies' => [], 'campaign' => []];
 
@@ -68,6 +82,9 @@ final class Traits
 
     /** Whether there's a consent banner's cookie that only the banner can read */
     private bool $hasUnreadable = false;
+
+    /** Whether each header is as a browser sends it that opens a page */
+    private bool $isOpened = true;
 
     /**
      * @param array<string, string> $headers By name in lower case
@@ -80,6 +97,7 @@ final class Traits
      * @param string[] $address The request's own host and address: a proxy's header that repeats it says nothing new
      * @param string[] $signed Cookies whose value Craft signed. The same value typed by hand is another one.
      * @param string $isMobile What Craft takes the browser for
+     * @param (\Closure(string, string): bool)|null $isCommon Whether several visitors came with this header
      */
     public function __construct(
         array $headers,
@@ -93,10 +111,13 @@ final class Traits
         private readonly array $address = [],
         private readonly array $signed = [],
         string $isMobile = '',
+        private readonly ?\Closure $isCommon = null,
     ) {
         $agent = $headers['user-agent'] ?? '';
         $accepted = $headers['accept-language'] ?? '';
         $this->values['device'] = Browser::device($agent) . ' ' . ($headers['sec-ch-ua-mobile'] ?? '');
+        $this->values['mobile'] = $isMobile;
+        $this->values['link'] = self::link($query !== '');
         $this->values['accept'] = (string) preg_replace('/;[^,]*|\s+/', '', strtolower($headers['accept'] ?? ''));
         $this->hide($agent, $ip, $accepted);
         $this->values['referrer'] = $this->referrer($headers['referer'] ?? '');
@@ -105,6 +126,8 @@ final class Traits
             $this->readHeader($name, $value);
         }
         $this->readServer($server, $headers);
+        $isNew = $cookies === [] && $this->isOpened && ($headers['sec-fetch-dest'] ?? '') === 'document';
+        $this->new = $isNew ? $this->values['link'] : '';
         $this->readCookies($cookies);
         $clicks = $this->readQuery($query);
         // A city's coordinates say nothing more than its name
@@ -142,6 +165,32 @@ final class Traits
     }
 
     /**
+     * What someone has whose address has these parameters, in this order
+     *
+     * @param string[] $names
+     * @return array<string, string>
+     */
+    public static function ofParameters(array $names): array
+    {
+        return [self::PARAMETERS => implode('&', $names) . '&'];
+    }
+
+    /**
+     * Whether a trait says which link someone followed. There's no end to those: each search word can be one. (There is
+     * to the campaigns.)
+     */
+    public static function isOfLink(string $trait): bool
+    {
+        return preg_match('/^(?:referrer|parameter.*)$/D', $trait) === 1;
+    }
+
+    /** The trait `link`: whether an ad or a newsletter added something to the address */
+    public static function link(bool $hasParameters): string
+    {
+        return $hasParameters ? 'with parameters' : 'plain';
+    }
+
+    /**
      * What a page is likely to choose something by: for telling an ID that's another one for each visitor from one
      * that's chosen for a kind of them (SeenPages)
      */
@@ -154,9 +203,16 @@ final class Traits
             . self::together(array_filter($this->values, $isLikely, ARRAY_FILTER_USE_KEY));
     }
 
+    /** Whether a server variable says where the visitor is, or who */
+    public static function isAboutVisitor(string $name): bool
+    {
+        return preg_match(self::PLACE, strtr($name, '_', '-')) === 1 || preg_match(self::SIGNED_IN, $name) === 1;
+    }
+
     private function readHeader(string $name, string $value): void
     {
         $this->answers["header $name"] = $value;
+        $this->isOpened = $this->isOpened && $this->isOfBrowser($name, $value);
         if ($this->isForged('header', $name, $value) || KnownNames::isBrowserHeader($name)) {
             return;
         }
@@ -185,11 +241,42 @@ final class Traits
                 $parts = preg_split('/[\s,;=]+/', $value) ?: [];
                 $this->hide($value, ...preg_grep('/[\d<>"\']/', $parts) ?: []);
             }
-        } elseif ($isPlain || strlen($value) < self::SEARCHABLE) {
+        } elseif ($isPlain || strlen($value) < self::SEARCHABLE || $this->isOthersToo($name, $value)) {
             $this->parts['headers'][$name] = $value;
         } else {
             $this->refusal ??= "header $name";
         }
+    }
+
+    /** (Not asked once something else sends them the ordinary way: a request can have a hundred made-up headers) */
+    private function isOthersToo(string $name, string $value): bool
+    {
+        return $this->refusal === null && $this->isCommon !== null && ($this->isCommon)($name, $value);
+    }
+
+    /**
+     * Whether it can have this value when a browser opens the page. Anyone can send others by hand, and get another
+     * page: a part of it (`HX-Request`), one without its scripts, or one whose links go to their own site.
+     */
+    private function isOfBrowser(string $name, string $value): bool
+    {
+        $origin = strtolower($this->address[0] ?? '');
+        $isSecure = str_starts_with($origin, 'https:');
+        [$host, $port] = explode(':', (string) preg_replace('~^https?://~', '', $origin)) + ['', ''];
+        $port = $port ?: ($isSecure ? '443' : '80');
+
+        return match ($name) {
+            // (Some web servers always name it)
+            'content-type' => $value === '',
+            'sec-fetch-mode' => $value === 'navigate',
+            // (The first of several is the visitor's)
+            'x-forwarded-host', 'x-original-host' =>
+                in_array(trim(explode(',', strtolower($value))[0]), [$host, "$host:$port"], true),
+            // (A proxy can be asked at another one than the page has)
+            'x-forwarded-port' => in_array($value, [$port, '80', '443'], true),
+            'front-end-https' => strtolower($value) === ($isSecure ? 'on' : 'off'),
+            default => !KnownNames::isScriptHeader($name),
+        };
     }
 
     /**
@@ -253,7 +340,7 @@ final class Traits
             } else {
                 $this->refusal ??= "parameter $name";
             }
-            $this->values['parameters'] = ($this->values['parameters'] ?? '') . "$name&";
+            $this->values[self::PARAMETERS] = ($this->values[self::PARAMETERS] ?? '') . "$name&";
             $this->answers["parameter $name"] = $value;
         }
 
@@ -319,10 +406,12 @@ final class Traits
     /**
      * What counts of a value no page is made from: that it's there, or itself if it's as short as a yes or no. As a
      * long one it's an ID, unless many visitors have the same.
+     *
+     * @param bool $isId Whether it's known to be one, however short
      */
-    private function withoutId(string $name, string $value): string
+    private function withoutId(string $name, string $value, bool $isId = false): string
     {
-        if (self::isPlain($value) || strlen($value) < self::SEARCHABLE) {
+        if (!$isId && (self::isPlain($value) || strlen($value) < self::SEARCHABLE)) {
             return $value;
         }
         $this->hide($value);
@@ -339,9 +428,11 @@ final class Traits
      */
     private function withoutClickId(string $name, string $value): string
     {
-        $isId = KnownNames::clickId($name) === null || Secrets::canBeFound($value);
+        if (KnownNames::clickId($name) === null) {
+            return $this->withoutId($name, $value);
+        }
 
-        return $isId ? $this->withoutId($name, $value) : $value;
+        return Secrets::canBeFound($value) ? $this->withoutId($name, $value, isId: true) : $value;
     }
 
     private function hide(?string ...$values): void

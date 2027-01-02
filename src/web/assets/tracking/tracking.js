@@ -148,7 +148,28 @@
         if (goalId) {
             data.append('goalId', goalId);
         }
+        onceJoined(function() { send(data); });
+    }
 
+    /**
+     * Someone new whose page came from Cloudflare: the server hears of them from their browser, and only counts what
+     * they do after that. So it waits for the answer (A._joining), but no longer than they stay on the page.
+     */
+    function onceJoined(report) {
+        if (!A._joining) {
+            report();
+            return;
+        }
+        var go = function() {
+            window.removeEventListener('pagehide', go);
+            if (report) report();
+            report = null;
+        };
+        window.addEventListener('pagehide', go);
+        A._joining.then(go);
+    }
+
+    function send(data) {
         // Use sendBeacon for reliability (fires even on page unload). It returns false when the browser's queue is
         // full, and some privacy extensions make it throw: sent another way then
         var sent = false;

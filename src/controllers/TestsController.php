@@ -11,6 +11,7 @@ use craft\helpers\DateTimeHelper;
 use craft\helpers\UrlHelper;
 use craft\models\Site;
 use craft\web\Controller;
+use livehand\abtestcraft\cloudflare\PageList;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\ShareLink;
@@ -260,6 +261,7 @@ class TestsController extends Controller
         return $this->renderTemplate('abtestcraft/tests/_results', [
             'test' => $test,
             'pageProblem' => ABTestCraft::canManageTests(static::currentUser()) ? $this->pageProblem($test) : null,
+            'isNewToCloudflare' => PageList::lacks($test),
             'stats' => $stats,
             'timeEstimate' => $timeEstimate,
             'shareLinks' => $shareLinks,
@@ -1404,6 +1406,7 @@ class TestsController extends Controller
         return [
             'test' => $test,
             'pageProblem' => $test->controlEntryId ? $this->pageProblem($test) : null,
+            'isNewToCloudflare' => $test->controlEntryId && PageList::lacks($test),
             'unchangedVariants' => $test->id && !$test->isCompleted()
                 ? ABTestCraft::getInstance()->variantDrafts->getUnchangedVariants($test)
                 : [],

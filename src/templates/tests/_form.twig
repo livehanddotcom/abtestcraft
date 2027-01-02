@@ -87,6 +87,9 @@
            variant draft out of reach, the rest of the settings can be saved (R18-X5) #}
         <p class="warning with-icon" id="abtc-page-problem" style="margin-top: -8px;">{{ pageProblem }} {{ canSaveTest ?? false ? 'Starting the test, giving it a start time or setting it to show its winner needs someone who can.' : 'Saving or starting it needs someone who can.' }}</p>
     {% endif %}
+    {% if isNewToCloudflare ?? false %}
+        {% include 'abtestcraft/tests/_new-to-cloudflare' only %}
+    {% endif %}
     {% if test.siteId and not testSite %}
         {# Its site was deleted (Craft keeps the test, and its results) #}
         <p class="warning with-icon" style="margin-top: -8px;">{{ "This test's site has been deleted, so its pages can't be shown to visitors."|t('abtestcraft') }}</p>
@@ -311,7 +314,7 @@
         {% if test.status in ['running', 'paused'] %}
             {# Changing the split mid-test mixes visitors from two different splits #}
             <div class="abtc-split-started" role="note">
-                {{ "This test has started. Changing the split now only affects new visitors, and it can skew the results: visitors who joined before and after the change may behave differently (a weekday or a campaign, say). Keep the split, or end this test and start a new one."|t('abtestcraft') }}
+                {{ "This test has started. A new split only applies to new visitors. One version then has more of the newest ones, which can skew its numbers, so it can take longer until a winner is clear. If you can, keep the split."|t('abtestcraft') }}
             </div>
         {% elseif test.isCompleted %}
             {# Its results are checked against the split it ran with (R22-F-10) #}

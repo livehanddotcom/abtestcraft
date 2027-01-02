@@ -31,10 +31,6 @@ final class UsedFiles
     /** ... or that start PHP's row of chance numbers: from today's date, say, for a tip that's the same for everyone */
     private const STARTS_CHANCE = '/\b(?:mt_)?srand\s*\(/i';
 
-    /** ... or for the visitor's IP address, without asking Craft for it (`$_SERVER['REMOTE_ADDR']`) */
-    private const IP_ADDRESS = '/(?:user|client|visitor|remote|real|connecting)[-_]?ip\b'
-        . '|(?:remote|user)_?(?:addr|host)\b|forwarded[-_]for\b|gethostbyaddr/i';
-
     /** ... or that ask another server past the tools Craft and plugins use, or tell it of the visit */
     private const CALL = '/\b(?:curl_exec|curl_multi_exec|fsockopen|stream_socket_client|SoapClient)\b'
         . '|\bfile_get_contents\(\s*["\']https?:/i';
@@ -83,6 +79,12 @@ final class UsedFiles
         return new self(array_values(array_unique([...$files->all, ...$named])), $files->code);
     }
 
+    /** @return string[] The packages' files and templates that this request used and that can ask something for a page */
+    public static function ofPackages(): array
+    {
+        return array_values(AskingCode::packageFiles(self::thatRan()));
+    }
+
     /** Whether the site's own code that ran so far can start PHP's row of chance numbers itself */
     public static function startChance(): bool
     {
@@ -103,13 +105,20 @@ final class UsedFiles
 
     /**
      * Whether one of them mentions the visitor's IP address. Not what runs before Craft: there it's put right for a
-     * proxy, if anything.
+     * proxy, if anything. (Unless it goes through all headers: then nothing else would tell of it.)
      */
     public function mentionIp(): bool
     {
         $start = [realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')), Craft::getAlias('@root') . '/bootstrap.php'];
+        $config = (string) realpath(Craft::$app->getConfig()->configDir);
+        foreach ($this->code() as $file => $code) {
+            $isLookedAt = !in_array($file, $start, true) || AskingCode::isByAnyName($code);
+            if ($isLookedAt && VisitorIp::isMentionedIn($file, $code, $config)) {
+                return true;
+            }
+        }
 
-        return preg_grep(self::IP_ADDRESS, array_diff_key($this->code(), array_flip(array_filter($start)))) !== [];
+        return false;
     }
 
     /** Whether one of them asks another server for something */
@@ -139,17 +148,25 @@ final class UsedFiles
     }
 
     /**
-     * What the visitor is asked in them that nothing told of (Questions), and in the packages' files
+     * What the visitor is asked in them that nothing told of (Questions), and in the packages' files and templates
      *
      * @param string[] $filesBefore Files that ran before anyone listened
+     * @param string[]|null $filesBeforeIp Files that had run when someone had asked Craft for the visitor's IP address,
+     *        if it can't be told who that was. Null for all of them.
      * @return string[]
      */
-    public function questions(array $filesBefore): array
+    public function questions(array $filesBefore, ?array $filesBeforeIp): array
     {
-        $asked = AskingCode::inPackages();
+        $used = self::thatRan();
+        $asked = [...AskingCode::inPackages($used), ...AskingCode::aboutIp($filesBeforeIp ?? $used)];
         foreach ($this->code() as $file => $code) {
             $parameters = array_map(static fn(string $name) => "parameter $name", KnownNames::parametersIn($code));
-            array_push($asked, ...AskingCode::inFile($file, $code), ...$parameters);
+            array_push(
+                $asked,
+                ...AskingCode::inFile($file, $code),
+                ...AskingCode::aboutAds($file, $code),
+                ...$parameters,
+            );
         }
         $before = array_intersect_key($this->code(), array_flip($filesBefore));
         foreach (AskingCode::packageFiles($filesBefore) as $file) {
@@ -198,8 +215,16 @@ final class UsedFiles
         return $this->code;
     }
 
-    /** @return string[]|null */
+    /** @return string[]|null The site's own */
     private static function templates(): ?array
+    {
+        $files = self::loadedTemplates();
+
+        return $files === null ? null : self::withoutPackages($files);
+    }
+
+    /** @return string[]|null */
+    private static function loadedTemplates(): ?array
     {
         if (!property_exists(Environment::class, 'loadedTemplates')) {
             return null;
@@ -210,7 +235,7 @@ final class UsedFiles
             $files[] = $template->getSourceContext()->getPath();
         }
 
-        return self::withoutPackages(array_unique(array_filter($files, static fn(string $file) => $file !== '')));
+        return array_unique(array_filter($files, static fn(string $file) => $file !== ''));
     }
 
     /**
@@ -231,6 +256,12 @@ final class UsedFiles
         }
 
         return array_slice($folders, 0, self::MAX_FOLDERS);
+    }
+
+    /** @return string[] All PHP files and templates that this request used */
+    private static function thatRan(): array
+    {
+        return [...get_included_files(), ...(self::loadedTemplates() ?? [])];
     }
 
     /** @return string[] The PHP files that ran: modules, config, translations */

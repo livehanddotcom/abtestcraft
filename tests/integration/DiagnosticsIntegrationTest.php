@@ -7,7 +7,9 @@ namespace livehand\abtestcraft\tests\integration;
 use Codeception\Test\Unit;
 use Craft;
 use craft\db\Query;
+use craft\helpers\Db;
 use craft\helpers\StringHelper;
+use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\log\RecentProblemsTarget;
 use livehand\abtestcraft\models\Goal;
@@ -15,6 +17,7 @@ use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use yii\log\Logger;
+use livehand\abtestcraft\tests\Support\StoredResults;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -68,6 +71,24 @@ class DiagnosticsIntegrationTest extends Unit
         $this->assertStringContainsString('## Results', $text);
         $this->assertStringContainsString('## History', $text);
         $this->assertStringContainsString('## Recent plugin warnings and errors', $text);
+    }
+
+    public function testDiagnosticsTellWhyAResultIsDoubted(): void
+    {
+        $test = $this->createTest('Missed');
+        $dates = ['startedAt' => Db::prepareDateForDb(new DateTime('-30 days')), 'status' => Test::STATUS_RUNNING];
+        TestRecord::updateAll($dates, ['id' => $test->id]);
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+        StoredResults::add($test, Test::VARIANT_CONTROL, [30000, 3000]);
+        StoredResults::add($test, Test::VARIANT_VARIANT, [31000, 3800, 1000, 1000]);
+
+        $text = ABTestCraft::getInstance()->diagnostics->build($test);
+
+        $this->assertStringContainsString('first page was only known of later: Original 0 / Variant 1000. One lacks', $text);
+        $counted = '- Compared by the visitors who were counted when they came: the result is NOT clear';
+        $this->assertStringContainsString($counted, $text);
+        $split = '- Compared by the conversions alone, with the split there was when each visitor came: the same result';
+        $this->assertStringContainsString($split, $text);
     }
 
     public function testDiagnosticsCountAddressesFromAnEnvironmentVariable(): void

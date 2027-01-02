@@ -18,6 +18,14 @@ namespace livehand\abtestcraft\readypages {
     }
 }
 
+namespace livehand\abtestcraft\cloudflare {
+    /** ... and for what Cloudflare may keep of them */
+    function time(): int
+    {
+        return \livehand\abtestcraft\readypages\time();
+    }
+}
+
 namespace {
     use craft\services\Plugins;
     use livehand\abtestcraft\ABTestCraft;

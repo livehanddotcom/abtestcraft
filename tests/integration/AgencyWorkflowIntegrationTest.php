@@ -12,7 +12,6 @@ use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\SiteTime;
-use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\DailyStatsRecord;
@@ -21,6 +20,7 @@ use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\ConsentService;
 use livehand\abtestcraft\services\TrackingService;
 use livehand\abtestcraft\tests\Support\SlowResults;
+use livehand\abtestcraft\tests\Support\StoredResults;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -1158,6 +1158,7 @@ class AgencyWorkflowIntegrationTest extends Unit
     {
         return [
             'split' => [[6000, 600, 4000, 520], null, "Visitors aren't split as the test is set to: the split is Original 60%, Variant 40%"],
+            'visitors nobody counted' => [[6000, 600, 5880, 660, 80], null, 'The variant may be missing visitors: 80 of its 5,880 were only counted when they came back or reached a goal'],
             'no conversions' => [[3000, 300, 3000, 0], null, 'The variant has no form submissions, though about 300 were expected'],
         ];
     }
@@ -1212,25 +1213,56 @@ class AgencyWorkflowIntegrationTest extends Unit
     }
 
     /**
-     * R21-S1: the traffic split changed while the test ran, as when a careful start goes to 50/50: only the days since
-     * are compared with it, and the winner is applied
+     * R21-S1: the traffic split changed while the test ran, as when a careful start goes to 50/50. That alone doesn't
+     * keep a winner back: it's applied if it wins by each of the splits, too. A variant whose visitors are only older
+     * than the original's, and had more time to convert, doesn't.
      */
-    public function testAChangedSplitIsComparedFromTheDayAfter(): void
+    public function testAWinnerIsAppliedAfterAChangedSplitIfItWinsByEachOfThem(): void
     {
-        $test = $this->createTest(['whenWinnerFound' => Test::WINNER_SERVE]);
-        $this->addStats($test, 9000, 900, 1000, 130);
-        Db::update('{{%abtestcraft_daily_stats}}', ['date' => (new DateTime('-8 days'))->format('Y-m-d')], ['testId' => $test->id]);
-        $this->addStats($test, 3000, 300, 3000, 390);
-        $stats = fn() => ABTestCraft::getInstance()->stats->getSummaryStats($test);
-        $this->assertSame('split', $stats()['doubt']['reason'] ?? null, 'As if it had been 50/50 all along');
+        $this->captureEmails();
+        $plugin = ABTestCraft::getInstance();
+        $cases = [
+            [10, 50, ['-8 days' => [[9000, 900], [1000, 130]], 'now' => [[3000, 300], [3000, 390]]], null],
+            [50, 10, ['-8 days' => [[4000, 480], [4000, 480]], 'now' => [[9000, 720], [1000, 80]]], 'splitChanged'],
+        ];
+        foreach ($cases as [$before, $since, $days, $doubt]) {
+            $test = $this->createTest(['whenWinnerFound' => Test::WINNER_SERVE]);
+            $test->getFirstVariant()->trafficShare = $before;
+            StoredResults::changeSplit($test, $since, '-5 days');
+            foreach ($days as $at => [$original, $variant]) {
+                StoredResults::add($test, Test::VARIANT_CONTROL, $original, $at);
+                StoredResults::add($test, Test::VARIANT_VARIANT, $variant, $at);
+            }
+            $test = $plugin->tests->getTestById((int) $test->id);
+            $stats = $plugin->stats->getSummaryStats($test);
+            $this->assertSame([Test::VARIANT_VARIANT, false, $doubt], [
+                $stats['winner'], $stats['srm']['detected'], $stats['doubt']['reason'] ?? null,
+            ]);
 
-        $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [['label' => 'Traffic split', 'from' => '10%', 'to' => '50%']]]);
-        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-5 days'))], ['id' => $item->id]);
-        $this->assertFalse($stats()['srm']['detected']);
-        $this->assertNull($stats()['doubt']);
+            $plugin->rules->checkTest($test);
+            $after = $plugin->tests->getTestById((int) $test->id);
+            $this->assertSame([$doubt === null, $doubt !== null], [$after->isServingWinner(), $after->isRunning()]);
+            if ($doubt === null) {
+                $plugin->tests->deleteTest($after);
+            }
+        }
 
-        ABTestCraft::getInstance()->rules->checkTest($test);
-        $this->assertTrue(ABTestCraft::getInstance()->tests->getTestById($test->id)->isServingWinner());
+        // Its owner is told once, and that there's nothing to do but wait
+        $plugin->rules->checkTest($after);
+        $this->assertCount(2, $this->sentBodies);
+        $this->assertStringContainsString("doesn't confirm the result. Let the test run on until it does, or start a new one.", $this->sentBodies[1]);
+        $this->assertStringContainsString("That hasn't been done, because of this: it will be once the result is clear.", $this->sentBodies[1]);
+        $this->assertStringNotContainsString('says what to check', $this->sentBodies[1]);
+        $summary = (string) $plugin->notifications->buildWeeklySummary();
+        $this->assertStringContainsString("doesn't confirm the result. Let the test run on until it does, or start a new one.", $summary);
+
+        // Nothing changes any more once it has ended
+        Db::update('{{%abtestcraft_tests}}', ['scheduledEndAt' => Db::prepareDateForDb(new DateTime('-1 minute'))], ['id' => $after->id]);
+        $plugin->rules->runSchedules();
+        $ended = $plugin->tests->getTestById((int) $after->id);
+        $this->assertSame([Test::STATUS_COMPLETED, null], [$ended->status, $ended->winnerVariant]);
+        $this->assertStringContainsString("No winner was recorded, as the result can't be trusted", $this->sentBodies[2] ?? '');
+        $this->assertStringContainsString("the change separately doesn't confirm the result.\n", $this->sentBodies[2]);
     }
 
     /**
@@ -1366,8 +1398,18 @@ class AgencyWorkflowIntegrationTest extends Unit
         }
     }
 
-    private function addStats(Test $test, int $controlVisitors, int $controlConverted, int $variantVisitors, int $variantConverted): void
-    {
+    /** @param int $missed How many of the variant's visitors were missed when they came */
+    private function addStats(
+        Test $test,
+        int $controlVisitors,
+        int $controlConverted,
+        int $variantVisitors,
+        int $variantConverted,
+        int $missed = 0,
+    ): void {
+        for ($i = 0; $i < $missed; $i++) {
+            ABTestCraft::getInstance()->tracking->recordMissedVisitor($test, Test::VARIANT_VARIANT, StringHelper::UUID());
+        }
         foreach ([
             Test::VARIANT_CONTROL => [$controlVisitors, $controlConverted],
             Test::VARIANT_VARIANT => [$variantVisitors, $variantConverted],

@@ -8,6 +8,7 @@ A/B testing for Craft CMS 5 - test page variations and track conversions with st
 
 - **Server-Side Testing**: No page flicker. Visitors are assigned variants before the page renders
 - **Fast Tested Pages**: Most visitors of a busy tested page can get one that's already made, on any site, with nothing to set up (new, off by default: see [Keeping Tested Pages Ready](#keeping-tested-pages-ready))
+- **Tested Pages from Cloudflare**: Visitors can get their version of a tested page from Cloudflare, close to them (new: see [Serving Tested Pages from Cloudflare](#serving-tested-pages-from-cloudflare))
 - **Change This Page**: Test changes to a page without copying it: the variant is a draft of the page, edited in Craft's own entry editor, and the winner is published with one click
 - **Entry-Based Variants**: Or show visitors an entirely different entry, for a different template or a page built separately
 - **Multi-Goal Tracking**: Track multiple conversion types per test (forms, phone clicks, emails, downloads, page visits), counted on any page of the site or only on the tested page
@@ -62,7 +63,7 @@ Install it locally as above, then commit `composer.json`, `composer.lock` and `c
 
 ## Updating
 
-1. **Back up the database** (`./craft db/backup`), and keep your current `composer.lock`. Going back to an earlier version means restoring both: the plugin's database updates can't be undone on their own. Visitors who first joined a test after that backup aren't in it, so some get the other version.
+1. **Back up the database** (`./craft db/backup`), and keep your current `composer.lock`. Going back to an earlier version means restoring both: the plugin's database updates can't be undone on their own. Visitors who first joined a test after that backup aren't in it, so some get the other version. If tested pages come [from Cloudflare](#serving-tested-pages-from-cloudflare), disconnect it and delete its rules there before you go back to 1.12.1 or older.
 2. **Update the plugin**: from **Utilities → Updates**, or `composer require livehand/abtestcraft:^1.12.1` (the Plugin Store writes an exact version in `composer.json`, which `composer update` alone keeps).
 3. **Run `./craft up`** in the same deploy (Craft Cloud and most deploy scripts already do). It applies the plugin's database updates and project config. When a version has database updates (1.12.0 does), Craft answers every front-end page and tracking request with a "503 Service Unavailable" until `./craft up` has run, and the control panel asks to finish the update, so run it straight after the code is in place: conversions sent in that window aren't counted.
 4. **Restart long-running queue workers** (`./craft queue/listen`, or one run by Supervisor or systemd): they keep the old code in memory.
@@ -129,7 +130,7 @@ A draft is its own element, so in templates `entry.id` is the draft's ID for var
 Drafts exist in every site of their page, and fields that aren't translatable are shared between sites, as with any Craft draft. Publishing the variant applies it to every site that shares that content. If the page gets another site during a test, because its section does for example, the variant starts there with what the page has on that site: its blocks, and whatever has been translated by then. Of the variant's own changes, those to fields the sites share are there too. The page has to get the site before the variant does: let Craft's queue finish before anyone goes on with the variant, and where a section lets each entry choose its sites, add the new one to the page first, and then to the variant. The other way round, publishing the variant can leave that site with two copies of the blocks that are kept per site. A variant that lacks one of its page's sites can't always be published on Craft before 5.10.13. On Craft 5.8.22 to 5.11.1, adding a site to a section can empty Content Block fields in every language, in drafts and on pages, with or without ABTestCraft. So update Craft before you add one.
 
 **Editing the page during a test.** Changes to the page reach the variant draft as soon as the page is saved, except in the fields the draft changed itself: there the draft keeps its own version, as Craft does when it merges a draft. Craft's merge has a few limits with Matrix blocks (and other nested entries):
-- **Their order.** Reordering the page's blocks reaches the draft only if the draft hasn't changed that field's blocks itself (from Craft 5.12.6; on earlier versions it never does). Otherwise publishing the variant puts them back in the draft's order, and a block added between others can come later in the draft than on the page. On sites with several languages, Craft 5.12.6 and later can put the cards inside a block back in their old order if, before saving that block, someone both moves a card and adds an entry inside another one. That can happen on any entry, with or without ABTestCraft: look at the order after saving, and move the card again if you need to.
+- **Their order.** Reordering the page's blocks reaches the draft only if the draft hasn't changed that field's blocks itself (from Craft 5.12.6; on earlier versions it never does). Otherwise publishing the variant puts them back in the draft's order, and a block added between others can come later in the draft than on the page. On sites with several languages, Craft 5.12.6 to 5.12.9 can put the cards inside a block back in their old order if, before saving that block, someone both moves a card and adds an entry inside another one. That can happen on any entry, with or without ABTestCraft. Craft 5.12.10 has it fixed. Before that, look at the order after saving, and move the card again if you need to.
 - **Another entry type.** When someone gives the page another type during the test, the draft gets it too. It keeps what both types have: its fields, its own changes to them and the order of its blocks. What it had changed in fields that only the old type has can be gone with that type, as on the page itself. Once the page has the old type again (you revert it, say), the draft then has the page's content in them, though what it had changed in the blocks inside such a field is still there. The same goes for a block on the page. (Before Craft 5.4, though, such a field can be empty in the draft's version of that block.) (Before 5.12.8, Craft can empty fields in the page's other languages when its type is switched, whether it's tested or not.) If it's the draft that has another type than the page, it gets the page's later edits to its title and its blocks, but not those to other fields, and publishing the variant undoes them. A block that has another type in the draft than on the page doesn't get the page's later edits to its fields either. On some versions of Craft, 5.10.14 for example, a draft whose type was switched can't be published if its rich text (CKEditor) has an entry with blocks of its own. So choose the type before you make the variant, and test another type with **Use a different entry**. The results page warns before you publish a draft with another type.
 - **A block added to the page during the test and then removed from the draft** stays removed from the draft, and publishing the variant removes it from the page.
 - **A block removed from the page** is removed from the draft too, unless the draft edited it (blocks inside blocks too). On early versions of Craft 5, a block inside a block stays in the draft, and publishing the variant brings it back to the page, when the draft changed any of the blocks beside it.
@@ -146,7 +147,7 @@ When several people work on a tested page at the same moment, saving it, editing
 
 For bigger changes to the page, end the test first, or make the same change in the variant draft.
 
-Uninstalling ABTestCraft leaves variant drafts as regular drafts. It deletes every test and its results, and leaves `config/abtestcraft.php` where it is. To stop tests but keep them, switch the plugin off in **Settings → Plugins** instead. While it's off, don't edit the variants' drafts: before Craft 5.10, blocks inside a block that a draft has changed can then be deleted, or replace the page's. The same goes for going back to ABTestCraft 1.11.0 or older.
+Uninstalling ABTestCraft leaves variant drafts as regular drafts. It deletes every test and its results, and leaves `config/abtestcraft.php` where it is. To stop tests but keep them, switch the plugin off in **Settings → Plugins** instead. While it's off, don't edit the variants' drafts: before Craft 5.10, blocks inside a block that a draft has changed can then be deleted, or replace the page's. The same goes for going back to ABTestCraft 1.11.0 or older. If tested pages come [from Cloudflare](#serving-tested-pages-from-cloudflare), disconnect it and delete its rules there before you uninstall ABTestCraft or switch it off.
 
 ### Use a different entry
 
@@ -272,6 +273,7 @@ Configure global settings in **ABTestCraft > Settings**:
 | Don't count orders with these statuses (Commerce) | `excludedOrderStatuses` | None | Order statuses (their UIDs, as a list or separated by commas) whose orders don't count, such as Cancelled |
 | Keep tested pages ready | `versionCache` | Off | Send most visitors of a busy tested page one that's already made (see [Keeping Tested Pages Ready](#keeping-tested-pages-ready)) |
 | (no field) | `versionCacheIgnore` | None | Cookies, URL parameters and request headers that none of your pages depend on (see [When a page could be ready but isn't](#when-a-page-could-be-ready-but-isnt)) |
+| Cloudflare | (not in the file) | Not connected | Have Cloudflare send visitors their version of tested pages. You connect it for each environment (see [Serving Tested Pages from Cloudflare](#serving-tested-pages-from-cloudflare)) |
 
 ### Settings in `config/abtestcraft.php`
 
@@ -323,8 +325,16 @@ Each test also has, on its settings page:
   - Lowering the Minimum Detectable Effect after that first look makes the planned sample larger, but a winner still needs the higher confidence. Choose it before the test starts. Raising it during a test makes the sample smaller, and the first look may then come right away: doing that because a version is ahead makes a false winner much more likely.
   - A test that ended before updating to 1.10.0 keeps its verdict, at the threshold itself.
 - **No significant difference** once the sample is reached means the change didn't make a measurable difference: either version is a reasonable choice. With several variants, one that did clearly worse than the original is named, even though none won. **No clear winner** means a result came close, past the threshold but short of what a winner needs.
-- **Split check.** If visitors split noticeably differently from the traffic split (for example 60/40 on a 50/50 test), the results page warns you: a page cache, redirect or bot traffic is usually affecting one version, which makes the comparison unreliable. It warns only from 100 visitors and when the split is very unlikely to be chance (p < 0.001). If you change the split while the test runs, only the visitors of the days after that are checked. Once the guardrail switches a variant off, new visitors are split between the versions still in the test in proportion to their shares, and the check compares those versions.
-- **When a result can't be relied on.** If the split check fails, or a version had no conversions on a goal that the others' rate says it should have had at least 10 on (it doesn't have the tracked form, say), the results page, the Tests list, the dashboard widget, shared links and the emails say not to act on the result yet, and why. **When a Winner Is Found** doesn't act on it: you get an email instead, and can still end the test yourself. A scheduled end ends the test without recording a winner. Once a missing form or link is fixed, start a new test: the visitors from before still count as not having converted.
+- **Split check.** If visitors split noticeably differently from the traffic split (for example 60/40 on a 50/50 test), the results page warns you: a page cache, redirect or bot traffic is usually affecting one version, which makes the comparison unreliable. It warns only from 100 visitors and when the split is very unlikely to be chance (p < 0.001). If you change the split while the test runs, each day is checked against the split it had, without the day of the change. Once the guardrail switches a variant off, new visitors are split between the versions still in the test in proportion to their shares, and the check compares those versions.
+- **When a result can't be relied on.** The results page, the Tests list, the dashboard widget, shared links and the emails say not to act on a result yet, and why, if
+  - the split check fails;
+  - a version had no conversions on a goal that the others' rate says it should have had at least 10 on (it doesn't have the tracked form, say);
+  - with [tested pages from Cloudflare](#serving-tested-pages-from-cloudflare), a version may only win because some of its visitors weren't counted. Something can block the reports that count them, for one version only. Those of them who come back or reach a goal are found, and the others make the version look better than it is (or worse, if its clicks weren't reported either);
+  - you changed the traffic split while the test ran, and comparing the visitors from before and after the change separately doesn't confirm the result. One version has more of the newest visitors after such a change. They have had less time to convert, and they can be different people from the first ones, who came on a weekend or from a campaign, say. That can make a version win that isn't better, or hide that one is. Let the test run on until the result is confirmed, or start a new one.
+
+  In the last two cases, the result also has to be the same by the conversions alone: each one is compared with the traffic split there was when its visitor came. If visitors weren't counted, it has to be the same among those who were counted right away, too.
+
+  **When a Winner Is Found** doesn't act on a result as long as it can't be relied on: you get an email instead, and can still end the test yourself. A scheduled end ends the test without recording a winner. Once a missing form or link is fixed, start a new test: the visitors from before still count as not having converted.
 - **A handful of conversions.** With fewer than 5 conversions expected in a version, Fisher's exact test is used instead of the chi-squared test, which is far too sure of itself there.
 - **Conversion Counting** (in the settings) only changes the raw conversion totals, not the result. Changing it while a test runs applies from then on: an order counted before the change that is later cancelled or restored can leave the test's raw total one off.
 - **Changing the significance threshold, Minimum Detectable Effect or minimum test duration** applies to every test's results page, ended tests included. An ended test keeps the winner recorded when it ended, but its confidence and verdict are worked out again, so a test ended as a win can then show "No significant difference" beside its winner. Copy the results (or export them) before changing these if you need them as they were.
@@ -433,6 +443,7 @@ With several groups, one will often look like a winner by chance, so:
 - A row says **Too few visitors to tell** until at least one variant has.
 - Otherwise it says **Variant likely better** or **Variant likely worse** only when the difference holds after correcting for the number of groups compared (Holm–Bonferroni), and **No clear difference** when it doesn't.
 - Groups never call a winner, and a group's verdict can come and go as visitors arrive: the higher confidence a test's winner needs after its planned sample isn't asked of groups. Decide on the whole test's result, or run a new test aimed at the group.
+- If the traffic split was changed during the test, or the test's result is in doubt, the groups show their numbers, and the ones with enough visitors say **Not compared**. What makes the whole test's numbers misleading does the same in every group, and only the whole test's result allows for it.
 
 The breakdown is also on the shared results link, in its PDF, and in the CSV export (`./craft abtestcraft/tests/export`). Tests that were already running when a site updated to 1.7.0 have groups from the update onwards, and say so.
 
@@ -570,7 +581,7 @@ Changing these settings changes the small script on every page; saving them in t
 
 ### Cookies
 
-ABTestCraft's cookies are all first-party, `SameSite=Lax`, and `Secure` on HTTPS. "Cookie Duration" is the setting (30 days by default). The first three are renewed each time the visitor sees a tested page while its test runs, so for them it runs from the visitor's last view of one, not their first: someone who comes back every week keeps their version for the whole test. If your privacy policy says how long cookies last, word it that way. With **Require Consent** on, none is set before consent, and withdrawing consent removes them all except the record of the choice: about half a second after Google Consent Mode or `ABTestCraft.setConsent(false)` says so, or, when only the banner's own cookie records it, on the visitor's next page view that reaches Craft. One exception is the short-lived form cookie. If the visitor withdraws before their first test assignment, that cookie can remain until the next page view that reaches Craft or the minute runs out. It contains no visitor ID.
+ABTestCraft's cookies are all first-party, `SameSite=Lax`, and `Secure` on HTTPS. "Cookie Duration" is the setting (30 days by default). The first three are renewed each time the visitor sees a tested page while its test runs, so for them it runs from the visitor's last view of one, not their first: someone who comes back every week keeps their version for the whole test. If your privacy policy says how long cookies last, word it that way. With **Require Consent** on, none is set before consent, and withdrawing consent removes them all except the record of the choice: about half a second after Google Consent Mode or `ABTestCraft.setConsent(false)` says so, or, when only the banner's own cookie records it, on the visitor's next page view that reaches Craft. One exception is the short-lived form cookie. If the visitor withdraws before their first test assignment, that cookie can remain until the next page view that reaches Craft or the minute runs out. It contains no visitor ID. The other is `_abtestcraft_copy` on other pages than the one they were on. It isn't used any more, and goes when they open that page or after a week.
 
 | Cookie | Holds | Lasts | Set |
 |--------|-------|-------|-----|
@@ -580,6 +591,9 @@ ABTestCraft's cookies are all first-party, `SameSite=Lax`, and `Secure` on HTTPS
 | `_abtestcraft_first` | The time of the visitor's first page view (no ID) | Cookie Duration | On every front-end page, for "New vs returning". Set by JavaScript |
 | `_abtestcraft_consent` | `1` or `0`: the visitor's choice | Cookie Duration | With Require Consent on, when Google Consent Mode or `ABTestCraft.setConsent()` reports a choice. Kept when consent is withdrawn (as `0`), so the refusal is remembered. A `1` is removed when a banner's cookie later records a "no" |
 | `_abtestcraft_form` | The ID of the test, or tests, the form's page is in | 1 minute | When a visitor who isn't in a test yet sends a form from one of its pages, so they don't join on the page that answers it. Before the first assignment it can outlast withdrawal by up to a minute. `HttpOnly` |
+| `_abtestcraft_copy` | Which of Cloudflare's copies of the page is the visitor's version (no ID) | 7 days, or Cookie Duration if that's shorter | For a tested page's own address, if [Cloudflare is connected](#serving-tested-pages-from-cloudflare). `HttpOnly` |
+
+Someone whose first page came from [Cloudflare](#serving-tested-pages-from-cloudflare) gets the first three from a script in that page. As soon as it has reported the view, your server's answer renews them, with `HttpOnly` where the table says so. Until then, the version also says when Cloudflare's copy of the page was made, such as `variant.0a1b2c3d4e5f.1798862400`.
 
 **Opening two tabs at once.** Two requests can leave the browser before either receives its first visitor cookie. When Craft has already verified the same form cookie and the first-visit times match, ABTestCraft uses a five-second cache entry to give both requests the same random visitor ID. The cache key uses a hash of the host and form cookie. ABTestCraft neither creates nor stores the form cookie for this check. Withdrawing consent clears the pending match. Without those cookies or a working shared cache and lock, simultaneous first requests can count as separate visitors and a later submission can count for the version whose cookie arrived last. If two first visits overlap and one template redirects after the other tab has shown the test, the visitor and a conversion on that page can be missed. When possible, handle redirects before rendering the tested page.
 
@@ -755,6 +769,12 @@ Sent by the page-visit beacon. Records page-visit goals for the requesting visit
 # Run scheduled starts and ends, safety guardrails, "When a winner is found" and the weekly summary now
 # (they also run during site traffic; run this from cron on quiet sites)
 ./craft abtestcraft/tests/run-scheduled
+
+# Cloudflare: check whether it works, add its rules (with an API token), show them, or disconnect it
+./craft abtestcraft/cloudflare/check
+./craft abtestcraft/cloudflare/connect
+./craft abtestcraft/cloudflare/rules
+./craft abtestcraft/cloudflare/disconnect
 ```
 
 Test IDs are shown by `abtestcraft/tests/list`. Before 1.0.2 the commands were `./craft abtestcraft/a-b-test-craft/<command>`; that form still works. Child-page (cascade) mappings don't need a command: they're rebuilt automatically when a test starts, when its pages change, when its winner is shown, and when entries under a tested page are moved or added.
@@ -787,7 +807,7 @@ With these, the server counts each fetch of a tested page as a view, also one fe
 
 ### Content Security Policy
 
-ABTestCraft adds small inline scripts to your pages. If your site's policy allows scripts by nonce (`script-src 'nonce-…'` or `script-src-elem 'nonce-…'`), they get the same nonce as the page's own scripts, or the one in the policy Craft sends (as a header or a `<meta>` tag). A policy added later, by your web server or CDN, can't be seen from Craft: then at least one `<script>` in the page's own HTML needs its nonce. A policy that allows scripts by hash, or allows no inline scripts at all, blocks them: visitors are still counted, but not their clicks, page visits or custom events.
+ABTestCraft adds small inline scripts to your pages. If your site's policy allows scripts by nonce (`script-src 'nonce-…'` or `script-src-elem 'nonce-…'`), they get the same nonce as the page's own scripts, or the one in the policy Craft sends (as a header or a `<meta>` tag). A policy added later, by your web server or CDN, can't be seen from Craft: then at least one `<script>` in the page's own HTML needs its nonce. A policy that allows scripts by hash, or allows no inline scripts at all, blocks them: visitors are still counted, but not their clicks, page visits or custom events. It's the same if the policy doesn't let a page send anything to your own site: `connect-src` (or `default-src`, if there's no `connect-src`) needs `'self'`.
 
 ## Trial and Licensing
 
@@ -825,11 +845,12 @@ Visitors are assigned, counted and given their cookies exactly as before: result
 **These are made for each visitor, as before:**
 
 - pages for people who are signed in, have something in their cart or session, or have just answered a form;
-- pages for a visitor with a cookie, URL parameter or request header that could be their own ID, or with a parameter such as `?sort=price`. ABTestCraft knows those of analytics tools, ads, chat widgets, consent banners, hosts and CDNs, and they don't count, unless the page looks at one: then it's made for each visitor who has it;
+- pages for a visitor with a cookie, URL parameter or request header that could be their own ID, or with a parameter such as `?sort=price`. ABTestCraft knows those of analytics tools, ads, chat widgets, consent banners, hosts and CDNs, and they don't count, unless the page looks at one: then it's made for each visitor who has it. A header with the same value for several visitors doesn't count as an ID either, such as a secret that your CDN sends to your server;
 - previews, share links, and the second and later pages of a paginated list;
 - pages with a database query that your own code keeps for a while (`craft.query()...cache(300)`), for that long after something it reads changed: your site may still show the old rows then;
 - visits at another address than the site's base URL (a second domain, or the name a CDN asks your server under);
-- pages that do more than show something: they set a cookie, write to the database (a view counter), keep something in the session, ask another server, read another database, choose by chance (`random()`, `shuffle`), use the visitor's IP address or location, or say that they're for one visitor (`Cache-Control: private`);
+- pages that do more than show something: they set a cookie, write to the database (a view counter), keep something in the session, ask another server, read another database, choose by chance (`random()`, `shuffle`), use the visitor's IP address or location (also if a plugin finds that out for them), or say that they're for one visitor (`Cache-Control: private`);
+- all pages while a plugin lets only some people in: Patrol in maintenance mode, Sherlock with its list of IP addresses for the front end, or Knock Knock (the pages it protects);
 - all pages in dev mode, on sites whose own code runs right before Craft shows a page (it listens to Craft's `TemplatesController`) or chooses the versions, and where PHP loads code before any request (`opcache.preload`).
 
 **To see how it's doing**, open **Get help** (at the bottom of a test's results page, and in the settings). Under "Ready pages" it says which tested pages are ready, and why another one isn't. The settings page counts them. A ready page is sent with the header `X-ABTestCraft-Page: ready`, unless Craft's `sendPoweredByHeader` is off.
@@ -862,6 +883,65 @@ Sending a ready page doesn't run its templates. ABTestCraft notices a page that 
 ### Updating from 1.11
 
 In 1.11, the same setting (**Cache each version of tested pages**) let Blitz keep the copies. Blitz isn't needed for it any more, and the update deletes those copies. If you added a rule for addresses with `__abtestcraft-` to your web server, you can remove it.
+
+## Serving Tested Pages from Cloudflare
+
+For sites behind Cloudflare, on any plan. Cloudflare can send visitors their version of a tested page from a location near them, without asking your server for it. It's new, and does nothing until you connect it.
+
+**How it works.** Cloudflare keeps a copy of each version of a page that's [kept ready](#keeping-tested-pages-ready).
+
+- **New visitors** get a version by chance, as always. Here it's Cloudflare that picks it, and sends that version's copy. Their browser then puts them in the test and reports that. So someone whose browser runs no scripts isn't counted, and can get another version the next time; most of those are bots. If a blocker only stops the report, they're counted as soon as your server sees them again: on the page itself, or when they reach a goal there (an order, a form or a page).
+- **Visitors who come back** have a cookie for the page that says which copy is theirs. After a week, one view comes from your server again.
+
+Everyone keeps their version. Views and conversions are counted as before: the small script on the page reports each view of a copy. The more visitors a page has, the more of them get a copy: Cloudflare has its own in each of its locations, and drops one that nobody there asked for in eleven minutes. The next visitor then gets the page from your server, and those after them the copy.
+
+**To connect it**, for each domain at Cloudflare:
+
+1. In **ABTestCraft > Settings**, under **Cloudflare**, follow the link to create an API token for the site's domain. It needs the permissions **Transform Rules: Edit**, **Cache Rules: Edit** and **Zone: Read**.
+2. Paste it and select **Connect to Cloudflare**.
+
+ABTestCraft adds four rules to the domain, after your own, which it doesn't change: two URL Rewrite Rules, a Cache Rule and a Request Header Transform Rule. The token isn't kept: you can delete it afterwards. Connecting also switches on **Keep tested pages ready**. Where settings can't be changed (as on most live sites), switch that on in your development environment and deploy it.
+
+**When you test another page, connect again.** One of the rules has the list of your tested pages, as new visitors only get copies of those. The test's own page and the settings say when a page isn't on it. Until you've connected again, its new visitors get it from your server. Pages of drafts and paused tests are on the list too, so there's nothing to do when a test starts. (If your web server sends Blitz's cached pages without PHP, new visitors get such a page through PHP until then: a little later, but still from Blitz's cache.) After six months the list ends by itself unless it's renewed, and the settings page says so a month before.
+
+**To never think of it again**, put the token in the site's environment as `ABTESTCRAFT_CLOUDFLARE_TOKEN` instead of pasting it. Give it access to this domain only, and don't delete it at Cloudflare. The settings page then connects with one press, and ABTestCraft renews the list by itself whenever it has to. If it can't, because the token has expired for example, the settings page says so. In a deployment, `./craft abtestcraft/cloudflare/connect` does the same as the button.
+
+To add the rules by hand or with Terraform, see `./craft abtestcraft/cloudflare/rules` (`--json`), and then run the check. The two for visitors who come back are on the settings page too, and never change. If your domain isn't in a Cloudflare account of your own because your host takes care of it (Craft Cloud, for one), there's nowhere to add them.
+
+**It's tested before any visitor gets a copy.** ABTestCraft opens each tested page through Cloudflare, and checks that the copies are kept, that versions aren't mixed up, and that a page for one visitor isn't kept. It does so every day, and at once when a visitor's browser reports another version than theirs. Until a page passes, and whenever it doesn't, visitors get it from your server as before. The settings page and `./craft abtestcraft/cloudflare/check` say what's wrong and what to change. Three things at Cloudflare to know about:
+
+- **Your own cache rules** apply to the copies too. If one ignores the query string, put brackets around its expression and add `and not starts_with(http.request.uri.query, "__abtc=")`. Leave tested pages out of any rule that keeps pages whatever your site's `Cache-Control` header says.
+- **Bot Fight Mode** can stop the check. Add an IP Access Rule that allows your server's IP address.
+- With **Always Online** on, Cloudflare keeps each copy for one minute only.
+
+**If your web server itself keeps people out or redirects them**, in its own configuration (nginx, `.htaccess`), do that at Cloudflare before you connect the site. Cloudflare sends a copy without asking your server, so a list of IP addresses there, or a redirect by language or country, doesn't work for the pages it has. Access, a WAF rule or a Redirect Rule does: they come before the copies. What Craft does itself (a template, a module or a plugin that redirects) can stay as it is. Nobody gets copies of a site with a password from your web server, or while Patrol, Sherlock or Knock Knock lets only some people in.
+
+**These come from your server, as before:**
+
+- pages for visitors who have a session, even an empty one: they're signed in, have a cart, or your site keeps something else there. Craft's own 404 page starts one too, so on a site with neither a favicon nor a 404 template, every visitor soon has one;
+- pages for visitors who haven't agreed to cookies (with **Require Consent** on), and for those who come back with a browser that blocks the small script;
+- addresses with a query string (`?page=2`) or with more than six parts;
+- pages that Turbo or htmx load into the one that's open;
+- pages that look at something about the visitor that can be different the next time: their language, whether they're on a phone, where they came from, or a cookie of your site. If it's only a cookie (has the banner been closed?), new visitors can still get a copy: they don't have it yet;
+- pages with something of each visitor's own in their HTML: a form's security token (from Craft 5.1 on, the setting `asyncCsrfInputs` has a script load that), a form made with Freeform or Formie 4, or a nonce for a Content Security Policy;
+- pages that aren't ready in every version yet, as no version may be faster than another.
+
+**New visitors get a copy if, besides that:**
+
+- the test is for all visitors, and **Require Consent** is off;
+- its split is 50/50, 75/25, or the same share for three or four versions. Cloudflare can't share out others fairly;
+- the page is the same for all of them in each version: people without cookies got it in three networks, on phones and on computers;
+- their browser has no cookie of your site yet, not even an analytics tool's;
+- they open the page's own address, also with what ads and newsletters add to it (`gclid`, `utm_source` and the like). If the page uses one of those (a hidden form field for the campaign, say), whoever comes with one gets the page from your server;
+- the page's Content Security Policy, if it has one, allows inline scripts without a nonce, and lets the page send to your own site (see [Content Security Policy](#content-security-policy)). If your web server adds a policy later, select **Check now** in ABTestCraft's settings. By itself, ABTestCraft notices within ten minutes on a busy page, and later on a quiet one. New visitors aren't counted until then;
+- visitors' browsers have reported each version of the page in the last two days. When those reports stop (a firewall can block them, for example), your server soon counts new visitors itself. If one version had many visitors until then, its results [may not be relied on](#how-results-are-calculated) for a while, and say so;
+- they aren't a crawler. Those get the original page from your server.
+
+**Get help** says for each tested page whether new visitors can get it from Cloudflare, whether those who come back can, and why not.
+
+**When you change something**, Cloudflare isn't told. Visitors can get the page as it was for up to a minute after the change, or up to about ten if it's seldom opened, and nobody gets it twice. It's the same when you pause or end the test, or take the page offline. If something has to be gone at once, also select **Purge Everything** at Cloudflare (**Caching → Configuration**). Do that too when you switch on **Require Consent**: a copy from before it doesn't ask first. (Nobody is counted for one of those, and the cookies it sets are removed at once.)
+
+**To disconnect it**, select **Disconnect** on the settings page. Within about ten minutes, every page comes from your server again. Then delete the rules at Cloudflare: their names start with "ABTestCraft". If another site in the same domain uses ABTestCraft too, only delete the rule that names this site, as that one needs the others. With a token in the site's environment, the settings page can do all of this, and so can `./craft abtestcraft/cloudflare/disconnect`. Rules that are left there do nothing for your visitors, but they add a parameter to the address of the pages on the list, so a page cache in front of PHP doesn't find those. Before you uninstall ABTestCraft, switch it off in **Settings → Plugins** or go back to 1.12.1 or older, disconnect and delete the rules too.
 
 ## Static & Full-Page Caching (Blitz, CDNs)
 

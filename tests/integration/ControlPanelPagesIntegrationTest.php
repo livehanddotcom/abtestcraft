@@ -16,6 +16,9 @@ use craft\models\Site;
 use craft\web\View;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\cloudflare\Connection;
+use livehand\abtestcraft\cloudflare\PageList;
+use livehand\abtestcraft\cloudflare\Setup;
 use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\controllers\ReportController;
 use livehand\abtestcraft\controllers\TestsController;
@@ -30,9 +33,11 @@ use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
 use livehand\abtestcraft\services\CommerceService;
 use livehand\abtestcraft\services\StatsService;
+use livehand\abtestcraft\services\TrackingService;
 use livehand\abtestcraft\widgets\TestsWidget;
 use yii\web\Response;
 use livehand\abtestcraft\tests\Support\Statements;
+use livehand\abtestcraft\tests\Support\StoredResults;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -512,8 +517,8 @@ class ControlPanelPagesIntegrationTest extends Unit
      */
     public function testFirstDayAndProvisionalWording(): void
     {
-        // (not an hour ago: run just after midnight, that's yesterday)
-        $test = $this->createTest(['startedAt' => '-1 minute']);
+        // (not a moment ago: run just after midnight, that's yesterday)
+        $test = $this->createTest(['startedAt' => 'now']);
         $this->addStats($test, 50, 5, 50, 6);
         $html = $this->results($test);
         $this->assertStringContainsString('Started today (runs at least', $html);
@@ -556,6 +561,50 @@ class ControlPanelPagesIntegrationTest extends Unit
 
         $html = $this->results($test);
         $this->assertStringContainsString('% of visitors are seeing the variant, but the test sends', $html);
+
+        // R57-O3-1: the variant has others, who were never counted
+        $this->addMissedVisitors($test, 500);
+        $html = (string) preg_replace('/\s+/', ' ', html_entity_decode($this->results($test), ENT_QUOTES));
+        $this->assertStringContainsString("Some visitors may be missing. 500 of the 2,000 visitors of the variant were only", strip_tags($html));
+        $this->assertStringNotContainsString('% of visitors are seeing the variant', $html);
+        $this->assertStringContainsString('known of later: Original 0 / Variant 500', ABTestCraft::getInstance()->diagnostics->build($test));
+    }
+
+    /** Each day is compared with the split it had, and the numbers are those of all of them together */
+    public function testResultsWithASampleRatioMismatchFromBeforeTheSplitWasChanged(): void
+    {
+        $changes = [
+            1 => ['50% original, 50% variant', '25% original, 75% variant',
+                '57.9% of visitors saw the variant, but by the traffic split of each day it should be 60.5%.'],
+            2 => ['50% original, 25% variant A, 25% variant B', '25% original, 50% variant A, 25% variant B',
+                'The split is Original 42.1%, Variant A 31.6%, Variant B 26.3%, but by the traffic split of each day it '
+                . 'should be Original 39.5%, Variant A 35.5%, Variant B 25%.'],
+        ];
+        $days = ['-9 days' => [3000, 2500], '-2 days' => [1000, 3000]];
+        $ofSeveral = ['-9 days' => [3000, 1000, 1500], '-2 days' => [1000, 2000, 1000]];
+        foreach ($changes as $variants => [$from, $to, $text]) {
+            $test = $this->createTest(['startedAt' => '-10 days']);
+            if ($variants === 2) {
+                TestVariants::add($test->id, $test->getVariants()[0]->entryId, share: 25, key: 'variant2');
+            }
+            $share = ['trafficShare' => $variants === 2 ? 50 : 75];
+            Db::update('{{%abtestcraft_variants}}', $share, ['testId' => $test->id, 'key' => 'variant']);
+            ABTestCraft::getInstance()->variants->forget((int) $test->id);
+            $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+            $change = ['label' => 'Traffic split', 'from' => $from, 'to' => $to];
+            $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [$change]]);
+            $at = Db::prepareDateForDb(new DateTime('-5 days'));
+            Db::update('{{%abtestcraft_activity}}', ['eventAt' => $at], ['id' => $item->id]);
+            foreach ($variants === 2 ? $ofSeveral : $days as $day => $visitors) {
+                foreach ($visitors as $i => $count) {
+                    $version = array_keys($test->getTrafficShares())[$i];
+                    $this->insertStats($test, SiteTime::date(new DateTime($day)), $version, null, $count, intdiv($count, 10));
+                }
+            }
+
+            $html = preg_replace('/\s+/', ' ', html_entity_decode($this->results($test), ENT_QUOTES));
+            $this->assertStringContainsString($text, (string) $html);
+        }
     }
 
     /**
@@ -567,11 +616,14 @@ class ControlPanelPagesIntegrationTest extends Unit
         $cases = [
             'split' => [[24000, 2400, 16000, 1920], "Visitors aren't split as the test is set to: the split is Original 60%, Variant 40%, but it should be Original 50%, Variant 50%."],
             'none' => [[16000, 1600, 16000, 0], "The variant has no form submissions, though about 1,600 were expected at the other versions' rate."],
+            'uncounted' => [[16000, 1600, 15600, 1716], "The variant may be missing visitors: 1,000 of its 15,600 were only counted when they came back or reached a goal, as their browser's report of the first page didn't arrive. Any who did neither were never counted, so its results can look better than they are, or worse if its clicks weren't reported either.", 1000],
         ];
-        foreach ($cases as $case => [$numbers, $why]) {
+        foreach ($cases as $case => $of) {
+            [$numbers, $why, $missed] = $of + [2 => 0];
             $name = "000 Doubt {$case} " . StringHelper::randomString(4);
             $test = $this->createTest(['name' => $name, 'startedAt' => '-20 days', 'primaryGoalType' => Goal::TYPE_FORM]);
             $this->addStats($test, ...$numbers);
+            $this->addMissedVisitors($test, $missed);
 
             $link = ABTestCraft::getInstance()->shareLinks->create($test, ShareLink::TYPE_REPORT, 7);
             $pages = ['results' => $this->results($test), 'link' => $this->report($link->token)['html']];
@@ -594,15 +646,94 @@ class ControlPanelPagesIntegrationTest extends Unit
         }
     }
 
+    /**
+     * R59: after a changed split there's nothing to check and only to wait, and once the test has ended not even that
+     */
+    public function testAfterAChangedSplitTheResultsSayToWait(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days', 'primaryGoalType' => Goal::TYPE_FORM]);
+        foreach ([
+            '-8 days' => [Test::VARIANT_CONTROL => [16000, 1920], Test::VARIANT_VARIANT => [16000, 1920]],
+            '-1 day' => [Test::VARIANT_CONTROL => [36000, 2880], Test::VARIANT_VARIANT => [4000, 320]],
+        ] as $at => $versions) {
+            foreach ($versions as $version => $numbers) {
+                StoredResults::add($test, $version, $numbers, $at, Goal::TYPE_FORM);
+            }
+        }
+        StoredResults::changeSplit($test, 10, '-5 days');
+        StoredResults::addGroup($test, 'device', 'mobile', [
+            Test::VARIANT_CONTROL => [20000, 2000], Test::VARIANT_VARIANT => [20000, 2500],
+        ]);
+        $text = function () use ($test): string {
+            $html = html_entity_decode(strip_tags($this->results($test)), ENT_QUOTES);
+
+            return (string) preg_replace('/\s+/', ' ', $html);
+        };
+
+        $now = $text();
+        $this->assertStringContainsString("don't act on this result yet. The traffic split was changed on ", $now);
+        $this->assertStringContainsString("doesn't confirm the result. Let the test run on until it does, or start a new one.", $now);
+        $this->assertStringContainsString("doesn't confirm the result. Until it does, a winner chosen now may be the wrong one.", $now);
+        $this->assertStringNotContainsString('safe to act on', $now);
+        $this->assertStringContainsString("This test's groups aren't compared. The traffic split was changed, so", $now);
+        $this->assertStringContainsString('Mobile 20,000 / 20,000 10% 12.5% +25% Not compared', $now);
+        $this->assertStringNotContainsString('likely better', $now);
+
+        $ended = ['status' => Test::STATUS_COMPLETED, 'endedAt' => Db::prepareDateForDb(new DateTime())];
+        Db::update('{{%abtestcraft_tests}}', $ended, ['id' => $test->id]);
+        $now = $text();
+        $this->assertStringContainsString("Don't rely on this result. The traffic split was changed on ", $now);
+        $this->assertStringNotContainsString('Let the test run on', $now);
+    }
+
+    /**
+     * The variant does 20% better, and looks the same as the original, as most of its visitors are from after the change:
+     * "Either version is a reasonable choice"
+     */
+    public function testAfterAChangedSplitNoDifferenceCanBeWrongToo(): void
+    {
+        $name = '000 Changed split ' . StringHelper::randomString(4);
+        $test = $this->createTest(['name' => $name, 'startedAt' => '-20 days', 'primaryGoalType' => Goal::TYPE_FORM]);
+        $test->getFirstVariant()->trafficShare = 10;
+        StoredResults::changeSplit($test, 50, '-5 days');
+        $add = function (string $at, array $original, array $variant) use ($test): void {
+            StoredResults::add($test, Test::VARIANT_CONTROL, $original, $at, Goal::TYPE_FORM);
+            StoredResults::add($test, Test::VARIANT_VARIANT, $variant, $at, Goal::TYPE_FORM);
+        };
+        $text = fn(string $html): string => (string) preg_replace('/\s+/', ' ', html_entity_decode(strip_tags($html), ENT_QUOTES));
+        $add('-8 days', [36000, 4320], [4000, 576]);
+        $add('-1 day', [16000, 1280], [16000, 1536]);
+
+        $now = $text($this->results($test));
+        $this->assertStringContainsString('No significant difference', $now);
+        $this->assertStringContainsString("Don't rely on this result yet. The traffic split was changed on ", $now);
+        $this->assertStringContainsString("doesn't confirm the result. Let the test run on until it does, or start a new one.", $now);
+        $this->assertStringNotContainsString('reasonable choice', $now);
+        $list = $this->page('tests/index', ['status' => 'all']);
+        Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
+        foreach ([$list, (string) (new TestsWidget())->getBodyHtml()] as $html) {
+            $this->assertMatchesRegularExpression("/{$name}.{0,1500}The traffic split was changed\. Check the results before acting\./", $text($html));
+        }
+
+        $ended = ['status' => Test::STATUS_COMPLETED, 'endedAt' => Db::prepareDateForDb(new DateTime())];
+        Db::update('{{%abtestcraft_tests}}', $ended, ['id' => $test->id]);
+        $now = $text($this->results($test));
+        $this->assertStringContainsString("There was no significant difference on form submissions. ", $now);
+        $this->assertStringContainsString("Don't rely on this result. The traffic split was changed on ", $now);
+    }
+
     public function testTheListAndWidgetExplainAnUnreliableResultBeforeThePlannedSample(): void
     {
         foreach ([
             'split' => [[600, 60, 400, 40], "Visitors aren't split as configured."],
             'missing' => [[500, 50, 500, 0], 'One version has no conversions for a goal.'],
-        ] as $case => [$numbers, $warning]) {
+            'uncounted' => [[600, 60, 500, 60], 'Some visitors may be missing.', 100],
+        ] as $case => $of) {
+            [$numbers, $warning, $missed] = $of + [2 => 0];
             $name = "000 Early {$case} " . StringHelper::randomString(4);
             $test = $this->createTest(['name' => $name, 'primaryGoalType' => Goal::TYPE_FORM]);
             $this->addStats($test, ...$numbers);
+            $this->addMissedVisitors($test, $missed);
             $this->assertFalse(ABTestCraft::getInstance()->stats->getTestStats($test)['verdictReady']);
             $list = $this->page('tests/index', ['status' => 'all']);
             Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
@@ -1244,9 +1375,25 @@ class ControlPanelPagesIntegrationTest extends Unit
         $html = $results();
         $this->assertSame([], $stats()['clearlyWorse']);
         $this->assertStringContainsString('The safety guardrail switched off Variant A for converting much worse', $html);
-        $this->assertStringContainsString('Any of the others is a reasonable choice', $html);
         preg_match('/^- ' . $name . ' .*/m', (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary(), $line);
         $this->assertStringContainsString('no significant difference between the versions still in the test. The safety guardrail switched off Variant A', $line[0] ?? '');
+
+        // (Nothing is, as long as the result is in doubt: Variant B has no form submissions)
+        $end = fn(array $how) => Db::update('{{%abtestcraft_tests}}', $how, ['id' => $test->id]);
+        $running = ['status' => Test::STATUS_RUNNING, 'endedAt' => null];
+        $ended = ['status' => Test::STATUS_COMPLETED, 'endedAt' => Db::prepareDateForDb(new DateTime())];
+        foreach ([false, true] as $isFine) {
+            if ($isFine) {
+                $this->insertStats($test, (new DateTime())->format('Y-m-d'), 'variant2', Goal::TYPE_FORM, 0, 4790);
+            }
+            $this->assertSame($isFine, $stats()['doubt'] === null);
+            $this->assertSame($isFine, str_contains($results(), 'Any of the others is a reasonable choice'));
+            $end($ended);
+            $html = $results();
+            $this->assertStringContainsString('There was no significant difference on any goal between the others', $html);
+            $this->assertSame($isFine, str_contains($html, 'between the others, so any of those is a reasonable choice.'));
+            $end($running);
+        }
     }
 
     /** R24-M-2: ended by the guardrail on its third day, "this difference may be chance" stood above "very unlikely to be" */
@@ -1382,29 +1529,30 @@ class ControlPanelPagesIntegrationTest extends Unit
      */
     public function testAnotherPageOrVariantMidTestIsSaid(): void
     {
-        $test = $this->createTest(['startedAt' => '-20 days']);
+        // (At noon, all of it: just before midnight, a minute later is the next day)
+        $test = $this->createTest(['startedAt' => '-20 days noon']);
         $this->addStats($test, 30000, 3000, 30000, 3900);
         $doubt = fn() => ABTestCraft::getInstance()->stats->getTestStats($this->lastTest())['doubt'] ?? null;
         $this->assertNull($doubt());
         $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [['label' => 'Variant', 'from' => 'One page', 'to' => 'Another']]]);
         $at = fn(string $when) => Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime($when))], ['id' => $item->id]);
-        $at('-8 days');
+        $at('-8 days noon');
         $this->assertSame('pageChanged', $doubt()['reason'] ?? null);
         // On its first day: nearly everyone saw the new one
-        $at('-20 days +1 minute');
+        $at('-20 days noon +1 minute');
         $this->assertNull($doubt());
 
         // R23-R-F2: the wrong variant, put right the same day: everyone saw what it has now
         $change = fn(int $from, int $to) => ['changes' => [['label' => 'Variant', 'from' => "Page {$from}", 'to' => "Page {$to}",
             'fromEntries' => [['id' => $from, 'name' => "Page {$from}"]], 'toEntries' => [['id' => $to, 'name' => "Page {$to}"]]]]];
         Db::update('{{%abtestcraft_activity}}', ['data' => $change(1, 2)], ['id' => $item->id]);
-        $at('-8 days');
+        $at('-8 days noon');
         $this->assertSame('pageChanged', $doubt()['reason'] ?? null);
         $back = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, $change(2, 1));
-        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-8 days +1 second'))], ['id' => $back->id]);
+        Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb(new DateTime('-8 days noon +1 second'))], ['id' => $back->id]);
         $this->assertNull($doubt());
         // Put right days later: those days' visitors saw another
-        $at('-15 days');
+        $at('-15 days noon');
         $this->assertSame('pageChanged', $doubt()['reason'] ?? null);
 
         // R25-R-1: hours of one day, with many of the visitors in them (5% of the 60,000 is 3,000)
@@ -1570,6 +1718,10 @@ class ControlPanelPagesIntegrationTest extends Unit
         $config = Craft::$app->getConfig()->getGeneral();
         $allow = $config->allowAdminChanges;
         $config->allowAdminChanges = false;
+        // (Cloudflare can only be connected for a host of the site's own)
+        $site = Craft::$app->getSites()->getPrimarySite();
+        $base = $site->getBaseUrl(false);
+        $site->setBaseUrl('https://www.example.com/');
         if (!method_exists(\craft\base\Plugin::class, 'getReadOnlySettingsResponse')) {
             // Craft before read-only settings pages refuses the page itself
             $this->expectException(\yii\web\ForbiddenHttpException::class);
@@ -1578,12 +1730,25 @@ class ControlPanelPagesIntegrationTest extends Unit
             $html = $this->page('plugins/edit-plugin-settings', [], ['handle' => 'abtestcraft']);
         } finally {
             $config->allowAdminChanges = $allow;
+            $site->setBaseUrl($base);
         }
         $this->assertMatchesRegularExpression('/<input[^>]*name="settings\[cookieDuration\]"[^>]*disabled/', $html, 'Settings stay read-only');
         $this->assertMatchesRegularExpression('/<button[^>]*data-abtc-usable[^>]*>\s*Get help/', $html);
         $this->assertDoesNotMatchRegularExpression('/<button[^>]*data-abtc-usable[^>]*\sdisabled/', $html, 'Get help and Help can be used');
         $this->assertMatchesRegularExpression('/<button[^>]*abtc-help-copy[^>]*disabled/', $html, 'Copy waits for the diagnostics');
         $this->assertStringContainsString("$('#settings-mde-help-btn')", $html, 'The Help dialogs\' script is kept');
+
+        // Craft fades a setting's box and stops its text being selected: what can be used can't be in one
+        $page = new \DOMDocument();
+        @$page->loadHTML('<?xml encoding="utf-8" ?>' . $html);
+        $xpath = new \DOMXPath($page);
+        $faded = [];
+        foreach ($xpath->query('//*[contains(concat(" ", @class, " "), " disabled ")]//*[@data-abtc-usable]') as $one) {
+            $faded[] = trim($one->textContent) ?: $one->getAttribute('aria-label');
+        }
+        $this->assertSame([], $faded);
+        $this->assertGreaterThan(5, $xpath->query('//*[@data-abtc-cloudflare]//*[@data-abtc-usable]')->length);
+        $this->assertSame(0, $xpath->query('//*[@data-abtc-cloudflare]//*[@name]')->length, 'Saved with the settings');
     }
 
     /**
@@ -2212,6 +2377,54 @@ class ControlPanelPagesIntegrationTest extends Unit
         }
     }
 
+    /** The list there is from when the site was connected, so whoever adds a test on another page has to know */
+    public function testATestWhosePageCloudflareDoesntKnowYet(): void
+    {
+        $host = 'www.example.com';
+        $site = Craft::$app->getSites()->getPrimarySite();
+        $general = Craft::$app->getConfig()->getGeneral();
+        [$base, $isOmitted] = [$site->getBaseUrl(false), $general->omitScriptNameInUrls];
+        $site->setBaseUrl("https://$host/");
+        $general->omitScriptNameInUrls = true;
+        $page = Entry::find()->siteId($site->id)->uri(':notempty:')->one();
+        $test = $this->createTest(['controlEntryId' => $page->id]);
+        $link = ABTestCraft::getInstance()->shareLinks->create($test, ShareLink::TYPE_REPORT, 7);
+        $says = function (string $text) use ($test): array {
+            $edit = $this->page('tests/edit', [], ['testId' => $test->id]);
+
+            return [str_contains($this->results($test), $text), str_contains($edit, $text)];
+        };
+        $note = 'This page isn’t on Cloudflare’s list of tested pages, so';
+        try {
+            $this->assertSame([false, false], $says($note), 'Not connected');
+            Connection::begin($host);
+            Connection::setPages($host, []);
+            $this->assertSame([true, true], $says($note));
+            $this->assertSame([true, true], $says('settings/plugins/abtestcraft">Connect again</a>'));
+            $this->assertStringNotContainsString('Cloudflare', $this->report($link->token)['html']);
+            // Whoever can't open the settings knows who to ask
+            $forOthers = Craft::$app->getView()->renderTemplate(
+                'abtestcraft/tests/_new-to-cloudflare',
+                ['currentUser' => new User()],
+            );
+            $this->assertStringContainsString('An administrator can change that', $forOthers);
+            $this->assertStringNotContainsString('<a ', $forOthers);
+
+            // With a token in the environment it's put in by itself
+            $_ENV[Setup::TOKEN] = $_SERVER[Setup::TOKEN] = 'a-token-with-the-three-permissions';
+            $this->assertSame([false, false], $says($note));
+            unset($_ENV[Setup::TOKEN], $_SERVER[Setup::TOKEN]);
+
+            Connection::setPages($host, PageList::of($host));
+            $this->assertSame([false, false], $says($note), 'Connected again');
+        } finally {
+            unset($_ENV[Setup::TOKEN], $_SERVER[Setup::TOKEN]);
+            Connection::end($host);
+            $site->setBaseUrl($base);
+            $general->omitScriptNameInUrls = $isOmitted;
+        }
+    }
+
     public function testResultsPageSharedWithClients(): void
     {
         $shareLinks = ABTestCraft::getInstance()->shareLinks;
@@ -2503,7 +2716,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertNotNull($draft->id);
 
         // A test started today: the widget counts its days as the results page does
-        $today = $this->createTest(['name' => '000 Widget today', 'startedAt' => '-1 minute']);
+        $today = $this->createTest(['name' => '000 Widget today', 'startedAt' => 'now']);
         $widget = (string) (new TestsWidget())->getBodyHtml();
         $this->assertMatchesRegularExpression('/000 Widget today[\s\S]*?Started today/', $widget);
         $this->assertStringContainsString('<span>Started today', $this->results($today), 'As the results page says');
@@ -2859,24 +3072,34 @@ class ControlPanelPagesIntegrationTest extends Unit
             return [$sent, $html];
         };
 
-        // How each day went is only looked up for a test that has a result and isn't over
-        $isPerDay = fn(string $sql): bool => str_contains($sql, 'daily_stats') && !str_contains($sql, 'SUM(');
-        $count = function () use ($list, $isPerDay): array {
+        // How each day went is only looked up for a test that has a result and isn't over, and so is who converted by
+        // which split if that was changed
+        $isPerTest = fn(string $sql): bool => str_contains($sql, 'visitor_goals')
+            || (str_contains($sql, 'daily_stats') && !str_contains($sql, 'SUM('));
+        $count = function () use ($list, $isPerTest): array {
             $list();
             [$sent, $html] = $list();
             $this->assertStringContainsString('shown to everyone', $html);
-            $perDay = array_filter($sent, $isPerDay);
+            $perTest = array_filter($sent, $isPerTest);
 
-            return [count($perDay), count($sent) - count($perDay), substr_count($html, 'abtc-name')];
+            return [count($perTest), count($sent) - count($perTest), substr_count($html, 'abtc-name')];
         };
 
         $addOneOfEach();
-        [$perDay, $others, $tests] = $count();
-        $this->assertSame(2, $perDay);
+        [$perTest, $others, $tests] = $count();
+        $this->assertSame(4, $perTest);
         $addOneOfEach();
         $addOneOfEach();
-        $this->assertSame([6, $others, $tests + 12], $count());
+        $this->assertSame([12, $others, $tests + 12], $count());
         $this->assertLessThan(15, $others);
+    }
+
+    /** So many of the variant's visitors weren't known of when they came */
+    private function addMissedVisitors(Test $test, int $visitors): void
+    {
+        if ($visitors > 0) {
+            $this->insertStats($test, (new DateTime())->format('Y-m-d'), 'variant', TrackingService::MISSED, $visitors, 0);
+        }
     }
 
     /**

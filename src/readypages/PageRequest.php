@@ -23,18 +23,22 @@ use yii\web\Cookie;
 final class PageRequest
 {
     /** Raised when what's stored has another form or meaning: pages stored before are then never found */
-    private const FORMAT = 3;
+    private const FORMAT = 5;
 
     /**
      * @param int $testId The page's test; negative when it's a page below the tested one
+     * @param string $address The page's address, as the visitor has it
      * @param string $key What's stored about this address is found by it
      * @param string[] $secrets The visitor's own values: a page with one of these in it is theirs alone
      * @param string|null $refusal Why they get the page the ordinary way: `cookie x`, `session`
      * @param ResponseHeaders $before What the response said before anything was done for the page
      * @param string[] $harmless What current() was given
+     * @param string[] $filesBeforeIp PHP files that had run, if someone had already asked Craft for the visitor's IP
+     *        address: that can have been Craft itself, as it looks up who's signed in, or a plugin (AskingCode)
      */
     private function __construct(
         public readonly int $testId,
+        public readonly string $address,
         public readonly string $key,
         public readonly string $salt,
         public readonly Visitor $visitor,
@@ -43,6 +47,7 @@ final class PageRequest
         public readonly ResponseHeaders $before,
         public readonly int $now,
         private readonly array $harmless,
+        public readonly array $filesBeforeIp,
     ) {
     }
 
@@ -65,6 +70,7 @@ final class PageRequest
         if (!$isPageView) {
             return null;
         }
+        $filesBeforeIp = VisitorIp::wasAsked() ? get_included_files() : [];
         $site = Craft::$app->getSites()->getCurrentSite();
         $uri = $request->getPathInfo();
         $page = TestedPages::testAt((int) $site->id, $uri);
@@ -78,11 +84,19 @@ final class PageRequest
         }
 
         $before = ResponseHeaders::now();
-        $salt = hash_hmac('sha256', 'ABTestCraft ready pages', Craft::$app->getConfig()->getGeneral()->securityKey);
+        $salt = self::salt();
         $headers = $request->getHeaders()->toArray();
         $headers = array_map(static fn($lines) => implode(', ', (array) $lines), $headers);
         $session = Craft::$app->getSession();
         $ip = $request->getUserIP();
+        $hash = static fn(string $text): string => substr(hash_hmac('sha256', $text, $salt), 0, 16);
+        $who = $hash(implode("\n", [
+            $ip,
+            explode(',', $headers['x-forwarded-for'] ?? '')[0],
+            $headers['user-agent'] ?? '',
+            $headers['accept-language'] ?? '',
+        ]));
+        $common = new CommonHeaders(Craft::$app->getCache(), $salt, $who);
         $signed = array_map(static fn(Cookie $cookie) => $cookie->value, $request->getCookies()->toArray());
         $traits = new Traits(
             $headers,
@@ -104,6 +118,7 @@ final class PageRequest
             ],
             signed: array_map('strval', array_keys($signed)),
             isMobile: Questions::isMobile($request),
+            isCommon: static fn(string $name, string $value): bool => $common->has($name, $value),
         );
         $refusal = $traits->refusal;
         if ($refusal === null && $session->getHasSessionId()) {
@@ -115,31 +130,33 @@ final class PageRequest
             return null;
         }
         VisitorIp::forget();
-        $who = [
-            $ip,
-            explode(',', $headers['x-forwarded-for'] ?? '')[0],
-            $headers['user-agent'] ?? '',
-            $headers['accept-language'] ?? '',
-        ];
-        $hash = static fn(string $text): string => substr(hash_hmac('sha256', $text, $salt), 0, 16);
 
         return new self(
             $page[0],
+            $address,
             self::keyOf((int) $site->id, $address, ...$page),
             $salt,
             new Visitor(
                 $traits->values,
-                array_map($hash, [implode("\n", $who), ...$traits->ids]),
+                [$who, ...array_map($hash, $traits->ids)],
                 $hash(self::network((string) $ip)),
                 $traits->answers,
                 $traits->kind(),
+                $traits->new,
             ),
             $traits->secrets,
             $refusal,
             $before,
             time(),
             $harmless,
+            $filesBeforeIp,
         );
+    }
+
+    /** What's known about visitors is kept as fingerprints: this makes them the site's own, for PageStore */
+    public static function salt(): string
+    {
+        return hash_hmac('sha256', 'ABTestCraft ready pages', Craft::$app->getConfig()->getGeneral()->securityKey);
     }
 
     /** Whether the site says that no page depends on this: `ip`, `call`, or a header's, cookie's or parameter's name */
@@ -184,6 +201,18 @@ final class PageRequest
             Craft::getAlias('@artifactBaseUrl', false),
             $values,
         ], JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
+    }
+
+    /** The same for an address someone was at before. Null when no page in a running test is there (any more). */
+    public static function keyAt(Site $site, string $address): ?string
+    {
+        $path = trim(rawurldecode((string) preg_replace('~^https?://[^/]*|[?#].*$~i', '', $address)), '/');
+        $base = self::pathOf($site, '');
+        $isOnSite = $base === '' || str_starts_with("$path/", "$base/");
+        $uri = $base === '' ? $path : substr($path, strlen($base) + 1);
+        $page = $isOnSite ? TestedPages::testAt((int) $site->id, $uri) : null;
+
+        return $page === null ? null : self::keyOf((int) $site->id, $address, ...$page);
     }
 
     /**

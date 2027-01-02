@@ -12,12 +12,16 @@ use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\cloudflare\NewVisitorRules;
+use livehand\abtestcraft\cloudflare\Rules;
+use livehand\abtestcraft\cloudflare\Setup;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
 use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
+use livehand\abtestcraft\tests\Support\StoredResults;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -95,6 +99,35 @@ class ConsoleCommandsIntegrationTest extends Unit
         // Which test it is (R21-JP-5)
         $this->assertContains(['Test', $test->name], $rows);
         $this->assertContains(['Status', ucfirst($test->status)], $rows);
+    }
+
+    public function testTheRulesForCloudflare(): void
+    {
+        $path = '/' . $this->createTest()->getControlEntry()?->uri;
+
+        [$code, $output] = $this->craft('abtestcraft/cloudflare/rules', '--json');
+        $this->assertSame(0, $code, $output);
+        $rules = json_decode($output, true);
+        [$returning, $new] = $rules[Setup::REWRITE];
+        $this->assertSame(
+            [Rules::rewrite(), [Rules::cache()], [NewVisitorRules::query()]],
+            [$returning, $rules[Setup::CACHE], $rules[Setup::HEADERS]],
+        );
+        $this->assertContains($path, NewVisitorRules::pathsIn($new['expression']));
+
+        [$code, $output] = $this->craft('abtestcraft/cloudflare/rules');
+        $this->assertSame(0, $code, $output);
+        $texts = [
+            Rules::rewriteWhen(), Rules::rewriteTo(), Rules::cacheWhen(),
+            $new['expression'], NewVisitorRules::numberTo(), NewVisitorRules::queryWhen(),
+        ];
+        foreach ($texts as $text) {
+            $this->assertStringContainsString("\n\n$text\n\n", $output);
+        }
+        $this->assertStringEndsWith(
+            NewVisitorRules::QUERY_HEADER . ":\n\n" . NewVisitorRules::queryTo() . "\n",
+            $output,
+        );
     }
 
     /**
@@ -280,6 +313,67 @@ class ConsoleCommandsIntegrationTest extends Unit
         } finally {
             $plugin->set('state', $state);
         }
+    }
+
+    /** The variant wins, but only as most of the visitors since the split was changed got the original */
+    private function addResultsInDoubt(Test $test): void
+    {
+        StoredResults::changeSplit($test, 10, '-45 days');
+        $days = [
+            '-50 days' => [[16000, 1920], [16000, 1920]],
+            '-40 days' => [[36000, 2880], [4000, 320]],
+        ];
+        foreach ($days as $at => [$original, $variant]) {
+            StoredResults::add($test, Test::VARIANT_CONTROL, $original, $at);
+            StoredResults::add($test, Test::VARIANT_VARIANT, $variant, $at);
+        }
+    }
+
+    public function testStatsSayWhatToDoAboutAResultInDoubt(): void
+    {
+        $test = $this->createTest(['startedAt' => '-60 days']);
+        $this->addResultsInDoubt($test);
+
+        [, $output] = $this->craft('abtestcraft/tests/stats', (string) $test->id);
+        $this->assertStringContainsString("Don't rely on these results yet. The traffic split was changed on", $output);
+        $this->assertStringContainsString("doesn't confirm the result. Let the test run on until it does, or start a new one.", $output);
+
+        $mobile = [Test::VARIANT_CONTROL => [20000, 2000], Test::VARIANT_VARIANT => [20000, 2500]];
+        StoredResults::addGroup($test, 'device', 'mobile', $mobile);
+        [, $output] = $this->craft('abtestcraft/tests/export', (string) $test->id);
+        $this->assertStringContainsString('"Groups not compared","The traffic split was changed, so', $output);
+        $this->assertMatchesRegularExpression('/^device,Mobile,.*,25,"Not compared"$/m', $output);
+
+        $ended = ['status' => Test::STATUS_COMPLETED, 'endedAt' => Db::prepareDateForDb(new DateTime())];
+        Db::update('{{%abtestcraft_tests}}', $ended, ['id' => $test->id]);
+        [, $output] = $this->craft('abtestcraft/tests/stats', (string) $test->id);
+        $this->assertStringContainsString("Don't rely on these results. The traffic split was changed on", $output);
+        $this->assertStringNotContainsString('Let the test run on', $output);
+    }
+
+    /** That's worked out from the visitors it removes (StatsService::otherComparisons()) */
+    public function testCleanupKeepsWhetherAResultIsInDoubt(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest(['startedAt' => '-60 days']);
+        $this->addResultsInDoubt($test);
+        $plugin->stats->getSummaryStats($test);
+        $ended = ['status' => Test::STATUS_COMPLETED, 'endedAt' => Db::prepareDateForDb(new DateTime('-35 days'))];
+        Db::update('{{%abtestcraft_tests}}', $ended, ['id' => $test->id]);
+        $test = $plugin->tests->getTestById((int) $test->id);
+        $doubt = static function () use ($plugin, $test): ?array {
+            $plugin->stats->invalidateStatsCache((int) $test->id);
+
+            return $plugin->stats->getSummaryStats($test)['doubt'];
+        };
+        $before = $doubt();
+        $this->assertSame('splitChanged', $before['reason'] ?? null);
+
+        [$code, $output] = $this->craft('abtestcraft/tests/cleanup', '--days=30', '--force');
+
+        $this->assertSame(0, $code, $output);
+        $this->assertSame(0, $this->visitorCount($test));
+        $this->assertSame($before, $doubt());
     }
 
     public function testCleanupRemovesOnlyOldVisitorsOfCompletedTests(): void

@@ -1251,6 +1251,11 @@ class VariantRepairsIntegrationTest extends Unit
             }
         }
         $this->loseLinks([$ownX, ...($hasOnlyItsOwn ? $this->blocksOf($ownX, $inner) : [])]);
+        if ($hasOnlyItsOwn) {
+            // (In two languages, Craft makes an empty content block in a group, which its copies share)
+            $inPages = (new Query())->select(['elementId'])->from('{{%elements_owners}}')->where(['ownerId' => $x->id])->column();
+            Db::delete('{{%elements_owners}}', ['ownerId' => $ownX->id, 'elementId' => $inPages]);
+        }
         Clock::nextSecond();
         $titles = ['original' => 'New', 'copy' => 'New'];
         if ($changed === 'copy') {
@@ -1377,6 +1382,8 @@ class VariantRepairsIntegrationTest extends Unit
             $typeText($test->getVariantEntry(), 'Variant');
             $entry = $groupIn($page)->getFieldValue($field->handle)->getEntries()->title('C1')->one();
             $this->saveAs($entry, ['title' => 'C1 (variant)']);
+            // (or the plugin repairs it as soon as that request is over)
+            RequestEnd::reach();
             Db::update('{{%entries}}', ['primaryOwnerId' => $groupIn($test->getVariantEntry())->id], ['id' => $entry->id], [], false);
             if ($words === 'Typed') {
                 $typeText($test->getVariantEntry(), $words, isSaved: false);

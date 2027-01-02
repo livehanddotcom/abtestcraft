@@ -8,9 +8,8 @@ use Craft;
 use craft\queue\Queue;
 use craft\web\Response;
 use livehand\abtestcraft\helpers\FailOpen;
+use livehand\abtestcraft\helpers\LastHandler;
 use livehand\abtestcraft\readypages\own\ScriptNonce;
-use yii\base\Configurable;
-use yii\base\Event;
 use yii\web\ResponseFormatterInterface;
 
 /**
@@ -29,6 +28,9 @@ final class ReadyPage implements ResponseFormatterInterface
      */
     private const FORMAT = 'abtestcraft';
 
+    /** Where a stored page has room for the plugin's own (Mark, JoinScript) */
+    private const PLACES = ['mark' => true, 'join' => true];
+
     /** In the script Craft adds to have the browser run its queue */
     private const RUNS_QUEUE = '~queue(?:/|%2F|\\\\/)run\b~i';
 
@@ -45,15 +47,36 @@ final class ReadyPage implements ResponseFormatterInterface
         $this->html = (new OwnValues($this->nonces))->putIn($page['html'], $page['values']);
     }
 
+    /**
+     * A stored page with something more in its HTML. The places further on in it move along: what a visitor's own page
+     * has there, as a form's token, would end up in the middle of a word otherwise.
+     *
+     * @param array<string, mixed> $page As PageLearner gave it to PageStore, or no more than its HTML (`html`)
+     * @return array<string, mixed>
+     */
+    public static function withMore(array $page, int $at, string $more): array
+    {
+        $moved = static fn(int $place): int => $place < $at ? $place : $place + strlen($more);
+        $page['html'] = substr_replace($page['html'], $more, $at, 0);
+        $page['values'] = array_map(static fn(array $value) => [$moved($value[0])] + $value, $page['values'] ?? []);
+
+        return array_map($moved, array_filter(array_intersect_key($page, self::PLACES), 'is_int')) + $page;
+    }
+
     public function putIn(Response $response): void
     {
         $response->formatters[self::FORMAT] = $this;
         $response->format = self::FORMAT;
         // When a page made the ordinary way has its headers too: what a site adds once a response is ready, comes after
         $response->on(Response::EVENT_AFTER_PREPARE, function () use ($response): void {
-            self::safely(fn() => $this->putHeaders($response));
+            // (The visitor is counted, and their page is there)
+            try {
+                $this->putHeaders($response);
+            } catch (\Throwable $e) {
+                FailOpen::log('Sending a ready page', $e);
+            }
             if ($this->page['isChanged']) {
-                $this->onceAllIsDone($response, fn() => $this->putBack($response));
+                LastHandler::add($response, 'Sending a ready page', fn() => $this->putBack($response));
             }
         }, null, false);
     }
@@ -63,18 +86,6 @@ final class ReadyPage implements ResponseFormatterInterface
     {
         $response->content = $this->html;
         $response->getHeaders()->setDefault('content-type', "text/html; charset=$response->charset");
-    }
-
-    /** After every handler of the site's (RenderWatch listens there as well) */
-    private function onceAllIsDone(Response $response, \Closure $do): void
-    {
-        $handler = static function (Event $event) use ($response, $do, &$handler): void {
-            if ($event->sender === $response) {
-                Event::off(Configurable::class, Response::EVENT_AFTER_PREPARE, $handler);
-                self::safely($do);
-            }
-        };
-        Event::on(Configurable::class, Response::EVENT_AFTER_PREPARE, $handler);
     }
 
     private function putHeaders(Response $response): void
@@ -130,15 +141,5 @@ final class ReadyPage implements ResponseFormatterInterface
             header_remove($name);
         }
         $response->getHeaders()->remove($name);
-    }
-
-    /** (The visitor is counted, and their page is there) */
-    private static function safely(\Closure $do): void
-    {
-        try {
-            $do();
-        } catch (\Throwable $e) {
-            FailOpen::log('Sending a ready page', $e);
-        }
     }
 }

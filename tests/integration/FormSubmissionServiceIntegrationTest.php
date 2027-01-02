@@ -75,6 +75,26 @@ class FormSubmissionServiceIntegrationTest extends Unit
         $this->assertSame(1, $this->conversions($testId));
     }
 
+    /**
+     * Their browser put them in a test, on a copy of its page from Cloudflare, and its report of that got lost. This
+     * server only knows them from another test.
+     */
+    public function testATestThatOnlyTheirCookiesKnowOfCountsItToo(): void
+    {
+        $known = $this->createRunningTest(['freeform:contact']);
+        $this->assignVisitor($known);
+        $new = $this->createRunningTest(['freeform:contact']);
+        $plugin = ABTestCraft::getInstance();
+        [$cookie, $value] = $plugin->assignment->cookieOf($plugin->tests->getTestById($new), 'variant');
+        $_COOKIE[$cookie] = $value;
+        try {
+            $this->assertSame(2, $this->service->recordFormSubmission('freeform', 'contact'));
+        } finally {
+            unset($_COOKIE[$cookie]);
+        }
+        $this->assertSame([1, 1], [$this->conversions($known), $this->conversions($new)]);
+    }
+
     public function testUnselectedFormIsIgnored(): void
     {
         $testId = $this->createRunningTest(['freeform:contact']);
@@ -160,6 +180,24 @@ class FormSubmissionServiceIntegrationTest extends Unit
         $this->assignVisitor($running);
         unset($_COOKIE['_abtestcraft_vid']);
         $this->assertSame(0, $this->service->recordFormSubmission('freeform', 'contact'), 'No visitor cookie');
+    }
+
+    /** Their browser put them in the test (a copy of the page from Cloudflare), and its report hasn't arrived */
+    public function testSomeoneTheServerHasntHeardOfYetIsCountedByTheirCookies(): void
+    {
+        $testId = $this->createRunningTest(['freeform:contact']);
+        $test = ABTestCraft::getInstance()->tests->getTestById($testId);
+        [$cookie, $value] = ABTestCraft::getInstance()->assignment->cookieOf($test, 'variant');
+        try {
+            foreach (['variant.000000000000' => 0, $value => 1] as $has => $counted) {
+                $_COOKIE[$cookie] = $has;
+                $this->assertSame($counted, $this->service->recordFormSubmission('freeform', 'contact'), $has);
+            }
+            $this->assertSame(1, $this->conversions($testId));
+            $this->assertSame(['variant'], array_column(VisitorRecord::findAll(['testId' => $testId]), 'variant'));
+        } finally {
+            unset($_COOKIE[$cookie]);
+        }
     }
 
     public function testCountsForEveryRunningTestTheVisitorIsIn(): void

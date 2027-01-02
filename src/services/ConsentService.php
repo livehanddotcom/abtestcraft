@@ -8,6 +8,7 @@ use Craft;
 use craft\base\Component;
 use craft\helpers\Json;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\cloudflare\Rules;
 
 /**
  * Consent mode: when "Require consent" is on, only visitors who've given
@@ -139,7 +140,18 @@ class ConsentService extends Component
      */
     public function removeCookiesWithoutConsent(): void
     {
-        if (!$this->isRequired() || headers_sent() || !$this->hasWithdrawnConsent()) {
+        if ($this->isRequired() && $this->hasWithdrawnConsent()) {
+            $this->removeCookies();
+        }
+    }
+
+    /**
+     * The same for someone who got them just now, without having been asked: from a copy of a page that was made before
+     * the site began to require consent (cloudflare\Copies)
+     */
+    public function removeCookies(): void
+    {
+        if (headers_sent()) {
             return;
         }
 
@@ -150,7 +162,8 @@ class ConsentService extends Component
             ABTestCraft::getInstance()->commerce->forgetVisitor($visitorId);
         }
 
-        $secure = Craft::$app->getRequest()->getIsSecureConnection();
+        $request = Craft::$app->getRequest();
+        $secure = $request->getIsSecureConnection();
         foreach (array_keys($_COOKIE) as $name) {
             // The consent cookie stays when it records the "no". A "yes" a banner has since overruled goes, so the
             // page script agrees (R15-C2).
@@ -158,12 +171,18 @@ class ConsentService extends Component
             if (!is_string($name) || !str_starts_with($name, '_abtestcraft_') || $kept) {
                 continue;
             }
-            setcookie($name, '', [
-                'expires' => time() - 3600,
-                'path' => '/',
-                'secure' => $secure,
-                'samesite' => 'Lax',
-            ]);
+            if ($name === Rules::COOKIE) {
+                // Each tested page has its own: this page's. The others do nothing without the marker cookie, which
+                // goes too, and end by themselves within days.
+                ABTestCraft::getInstance()->cloudflareCopies->take($request->getUrl());
+            } else {
+                setcookie($name, '', [
+                    'expires' => time() - 3600,
+                    'path' => '/',
+                    'secure' => $secure,
+                    'samesite' => 'Lax',
+                ]);
+            }
             unset($_COOKIE[$name]);
         }
     }

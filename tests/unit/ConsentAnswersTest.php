@@ -54,6 +54,19 @@ class ConsentAnswersTest extends TestCase
                 rawurlencode($json(['matomo' => true, 'youtube' => true])),
             ],
             'tarteaucitron' => ['!gtag=true!youtube=wait', '!gtag=false!youtube=wait'],
+            'Civic' => [
+                $json(['necessaryCookies' => [], 'optionalCookies' => ['analytics' => 'accepted', 'marketing' => 'revoked'], 'consentDate' => 'TIME', 'consentExpiry' => 90, 'user' => 'ID']),
+                $json(['necessaryCookies' => [], 'optionalCookies' => ['analytics' => 'accepted', 'marketing' => 'accepted'], 'consentDate' => 'TIME', 'consentExpiry' => 90, 'user' => 'ID']),
+            ],
+            'HubSpot' => ['1:true,2:false,3:false', '1:true,2:true,3:false'],
+            'Zaraz' => [
+                $json(['hHdd' => true, 'rHgN' => false, 'dqVY' => true, 'QKlR' => false, 'cdtf' => false]),
+                $json(['hHdd' => true, 'rHgN' => false, 'dqVY' => false, 'QKlR' => false, 'cdtf' => false]),
+            ],
+            'Cookie Information' => [
+                $json(['timestamp' => 'TIME', 'consents_approved' => ['cookie_cat_necessary', 'cookie_cat_statistic'], 'consents_denied' => ['cookie_cat_marketing'], 'user_uid' => 'ID']),
+                $json(['timestamp' => 'TIME', 'consents_approved' => ['cookie_cat_necessary'], 'consents_denied' => ['cookie_cat_statistic', 'cookie_cat_marketing'], 'user_uid' => 'ID']),
+            ],
         ];
     }
 

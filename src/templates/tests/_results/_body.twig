@@ -147,6 +147,7 @@
     .abtc-verdict[data-tone=loss] { --abtc-tone: var(--abtc-loss); }
     .abtc-verdict[data-tone=waiting] { --abtc-tone: var(--abtc-wait); }
     .abtc-verdict[data-tone=neutral], .abtc-verdict[data-tone=idle] { --abtc-tone: #94a3b8; }
+    .abtc-page-note { margin: 0; padding: 12px 24px 0; }
     .abtc-verdict h2 { margin: 0 0 8px; font-size: 26px; line-height: 1.25; font-weight: 650; color: var(--abtc-ink); letter-spacing: -0.01em; }
     .abtc-verdict p { margin: 0; max-width: 62ch; font-size: 14px; line-height: 1.6; color: #475569; }
     .abtc-verdict p + p { margin-top: 8px; }
@@ -236,7 +237,7 @@
     .abtc-tabs button:focus-visible { outline: 2px solid #6366f1; outline-offset: 1px; }
     .abtc-breakdown .abtc-total td { border-top: 1px solid var(--abtc-line); font-weight: 600; }
     .abtc-breakdown .abtc-verdict-cell { white-space: nowrap; }
-    .abtc-breakdown .abtc-verdict-cell[data-verdict=tooFew], .abtc-breakdown .abtc-verdict-cell[data-verdict=noDifference] { color: var(--abtc-muted); }
+    .abtc-breakdown .abtc-verdict-cell[data-verdict=tooFew], .abtc-breakdown .abtc-verdict-cell[data-verdict=noDifference], .abtc-breakdown .abtc-verdict-cell[data-verdict=notCompared] { color: var(--abtc-muted); }
     .abtc-breakdown .abtc-verdict-cell[data-verdict=better] { color: #15803d; font-weight: 600; }
     .abtc-breakdown .abtc-verdict-cell[data-verdict=worse] { color: #b91c1c; font-weight: 600; }
     .abtc-breakdown-note { margin: 8px 0 0; font-size: 12px; }
@@ -282,7 +283,7 @@
         .abtc-track, .abtc-axis-scale { grid-column: 1 / -1; }
         .abtc-row-meta { grid-column: 1 / -1; }
         .abtc-axis > :not(.abtc-axis-scale) { display: none; }
-        .abtc-statusbar, .abtc-verdict, .abtc-compare, .abtc-panel-body { padding-left: 16px; padding-right: 16px; }
+        .abtc-statusbar, .abtc-page-note, .abtc-verdict, .abtc-compare, .abtc-panel-body { padding-left: 16px; padding-right: 16px; }
     }
 </style>
 
@@ -388,7 +389,7 @@
                     {% endif %}
 
                     {# Ending before the planned sample and minimum days: say so where the test is ended #}
-                    {% set endEarlyWarning = (stats.unevenGoalSince ?? null) ? 'These results can\'t be trusted: a goal was added or changed and the traffic split changed during the test.' : (doubt ? doubt.text ~ ' Until that\'s explained, a winner chosen now may be the wrong one.' : (not (stats.verdictReady ?? false) ? (
+                    {% set endEarlyWarning = (stats.unevenGoalSince ?? null) ? 'These results can\'t be trusted: a goal was added or changed and the traffic split changed during the test.' : (doubt ? doubt.text ~ (doubt.reason == 'splitChanged' ? ' Until it does' : ' Until that\'s explained') ~ ', a winner chosen now may be the wrong one.' : (not (stats.verdictReady ?? false) ? (
                         'This test hasn\'t reached '
                         ~ (missesBuyers ? 'at least ' ~ rev.minBuyers ~ ' buyers in each version' : not stats.sampleReached ? (stats.waitingForBaseline ?? false) ? 'its planned sample (the original has no conversions)' : 'its planned sample (' ~ stats.progressPercent ~ '% of ' ~ stats.sampleSizeNeeded|number_format ~ ' visitors per version)' : '')
                         ~ (not stats.sampleReached and not stats.durationReached ? ' or ' : '')
@@ -545,7 +546,10 @@
         </div>
 
         {% if canManage and pageProblem %}
-            <p class="warning with-icon" id="abtc-page-problem" style="margin: 0; padding: 10px var(--m, 18px) 0;">{{ pageProblem }}{% if test.isRunning() %} You can pause or end the test.{% elseif test.status == 'paused' %} You can end the test.{% endif %}</p>
+            <p class="warning with-icon abtc-page-note" id="abtc-page-problem">{{ pageProblem }}{% if test.isRunning() %} You can pause or end the test.{% elseif test.status == 'paused' %} You can end the test.{% endif %}</p>
+        {% endif %}
+        {% if canManage and not isReport and (isNewToCloudflare ?? false) %}
+            {% include 'abtestcraft/tests/_new-to-cloudflare' only %}
         {% endif %}
         <div class="abtc-verdict" data-tone="{{ tone }}">
             <div>
@@ -577,7 +581,7 @@
                             {% elseif stats.isNearMiss %}
                                 There was no clear winner on {{ goalName }}. {{ nearText }} but a winner needed {{ neededPct }}.
                             {% else %}
-                                {% if offText %}{{ offText }}. {% endif %}{% if offText and othersLeft < 2 %}The original is the safe choice.{% elseif offText %}There was no significant difference on {{ goalName }} between the others, so any of those is a reasonable choice.{% else %}There was no significant difference on {{ goalName }}, so {{ isMulti ? 'any version' : 'either version' }} is a reasonable choice.{% endif %}
+                                {% if offText %}{{ offText }}. {% endif %}{% if offText and othersLeft < 2 %}The original is the safe choice.{% elseif offText %}There was no significant difference on {{ goalName }} between the others{% if not doubt %}, so any of those is a reasonable choice{% endif %}.{% else %}There was no significant difference on {{ goalName }}{% if not doubt %}, so {{ isMulti ? 'any version' : 'either version' }} is a reasonable choice{% endif %}.{% endif %}
                             {% endif %}
                             {% if recordedText %}{{ recordedText }} ({{ confidencePct }}% confidence).{% endif %}
                         {% else %}
@@ -592,7 +596,7 @@
                     {% if stats.unevenGoalSince ?? null %}
                         <p><strong>This result can't be trusted.</strong> {{ test.primaryGoalType ? 'The goal it\'s judged on' : 'One of its goals' }} was added or changed on {{ stats.unevenGoalSince|date('M j', craft.abtestcraft.siteTimeZone) }}, after the test started, and the traffic split changed too, so one version has more visitors who couldn't have converted on it.</p>
                     {% elseif doubt %}
-                        <p><strong>Don't rely on this result yet.</strong> {{ doubt.text }}</p>
+                        <p><strong>Don't rely on this result.</strong> {{ doubt.text }}</p>
                     {% endif %}
                 {% elseif tone == 'loss' and not stats.isSignificant %}
                     <h2 id="abtc-verdict-title">Paused by the safety guardrail</h2>
@@ -646,7 +650,7 @@
                         {% endif %}
                     </p>
                     {% if doubt %}
-                        <p>{{ doubt.text }}{% if doubt.reason == 'lateGoal' %} To find out which version is better, end this test and start a new one.{% endif %}</p>
+                        <p>{{ doubt.text }} {{ doubt.advice ?? '' }}</p>
                         {% if not isReport and test.isRunning and test.whenWinnerFound != 'notify' %}
                             <p>The test is set to end by itself when a winner is found. That's on hold because of this: end it yourself if you're sure of the result.</p>
                         {% endif %}
@@ -675,15 +679,15 @@
                             {{ worseText|replace({' than it': ' than the original'}) }} on {{ goalName }}.
                             {% if not stats.isNearMiss and othersLeft > 1 %}There's no measurable difference between the others.{% endif %}
                         {% elseif offText %}
-                            {{ offText }}. {% if othersLeft < 2 %}The original is the safe choice.{% elseif not stats.isNearMiss %}Any of the others is a reasonable choice: none made a measurable difference to {{ goalMeasure }}.{% endif %}
-                        {% elseif not stats.isNearMiss %}
+                            {{ offText }}. {% if othersLeft < 2 %}The original is the safe choice.{% elseif not stats.isNearMiss and not doubt %}Any of the others is a reasonable choice: none made a measurable difference to {{ goalMeasure }}.{% endif %}
+                        {% elseif not stats.isNearMiss and not doubt %}
                             {{ isMulti ? 'Any version is a reasonable choice: no variant made a measurable difference to ' ~ goalMeasure : 'Either version is a reasonable choice: the change didn\'t make a measurable difference to ' ~ goalMeasure }}.{% if goalName == 'any goal' and test.getGoals()|length > 1 %} Single goals can still differ: see “Results by goal” below.{% endif %}
                         {% endif %}
                     </p>
                     {% if stats.isNearMiss %}
                         <p>{{ nearText }} but a winner needs {{ neededPct }} now. See <em>How to read these results</em> for why that's more than {{ thresholdPct }}%.</p>
                     {% endif %}
-                    {% if doubt %}<p><strong>Don't rely on this result yet.</strong> {{ doubt.text }}</p>{% endif %}
+                    {% if doubt %}<p><strong>Don't rely on this result yet.</strong> {{ doubt.text }} {{ doubt.advice ?? '' }}</p>{% endif %}
                     {% if pastWinner %}<p>{{ pastWinnerText }}</p>{% endif %}
                     {# "A winner needs 99.9%" beside it read as "keep waiting" (R21-JN-3) #}
                     {% if not isReport and not doubt %}<p>It has reached its planned sample, so a winner is unlikely now. It's usually best to end the test and keep the version you prefer.</p>{% endif %}
@@ -1183,15 +1187,28 @@
         </div>
     {% endif %}
 
-    {# Sample ratio mismatch: the split itself is off #}
-    {% if stats.srm and stats.srm.detected %}
+    {# Sample ratio mismatch: the split itself is off. With Cloudflare, a version can also lack visitors nobody counted #}
+    {% if stats.lacksVisitors ?? null %}
+        {% set lacking = stats.lacksVisitors %}
+        <div class="abtc-note is-alert" role="alert">
+            <span class="status red" aria-hidden="true"></span>
+            <div>
+                <p style="margin: 0 0 6px;"><strong>Some visitors may be missing.</strong> {{ stats.missedVisitors[lacking]|number_format }} of the {{ stats.visitors[lacking]|number_format }} visitors {{ labels[lacking] in ['Original', 'Variant'] ? 'of the ' ~ labels[lacking]|lower : 'of ' ~ labels[lacking] }} were only counted when they came back or reached a goal, because their browser's report of the first page didn't arrive. Any who did neither were never counted, so its results can look better than they are, or worse if its clicks weren't reported either.</p>
+                <p style="margin: 0;">Something may block these reports on that version's page, such as a Content Security Policy or a firewall. Once they arrive again, this matters less with every new visitor. To have a result sooner, start a new test.</p>
+            </div>
+        </div>
+    {% elseif stats.srm and stats.srm.detected %}
         <div class="abtc-note is-alert" role="alert">
             <span class="status red" aria-hidden="true"></span>
             <div>
                 <strong>Visitors aren't split as configured.</strong>
                 {% if isMulti and stats.srm.actual is defined %}
                     The split is {{ stats.srm.actual|map((pct, v) => labels[v] ~ ' ' ~ pct ~ '%')|join(', ') }},
-                    but the test sends {{ stats.srm.expected|map((pct, v) => labels[v] ~ ' ' ~ pct ~ '%')|join(', ') }}.
+                    but {{ stats.srm.isByDay ?? false ? 'by the traffic split of each day it should be' : 'the test sends' }}
+                    {{ stats.srm.expected|map((pct, v) => labels[v] ~ ' ' ~ pct ~ '%')|join(', ') }}.
+                {% elseif stats.srm.isByDay ?? false %}
+                    {{ stats.srm.actualVariantPercent }}% of visitors saw the variant, but by the traffic split of each
+                    day it should be {{ stats.srm.expectedVariantPercent }}%.
                 {% else %}
                     {{ stats.srm.actualVariantPercent }}% of visitors are seeing the variant, but the test sends
                     {{ stats.srm.expectedVariantPercent }}% there.
@@ -1398,6 +1415,7 @@
             better: 'Variant likely better',
             worse: 'Variant likely worse',
             noDifference: 'No clear difference',
+            notCompared: 'Not compared',
             tooFew: 'Too few visitors to tell',
             mixed: '',
             total: '',
@@ -1416,7 +1434,11 @@
                 </div>
                 <div class="light" style="font-size: 13px;">
                     {{ isRevenue ? 'Revenue per visitor' : 'Conversion rate on ' ~ goalName }} for each group of visitors, by the group they were in when they first saw the page.
-                    Groups are for spotting where a change works best: decide on the whole test's result, or run a new test aimed at the group.
+                    {% if stats.breakdownDoubt ?? null %}
+                        <strong>This test's groups aren't compared.</strong> {{ stats.breakdownDoubt }}
+                    {% else %}
+                        Groups are for spotting where a change works best: decide on the whole test's result, or run a new test aimed at the group.
+                    {% endif %}
                     {% if stats.breakdownSince %}Groups are counted from {{ stats.breakdownSince|date('M j, Y', craft.abtestcraft.siteTimeZone) }}, when this site upgraded, so they cover fewer visitors than the whole test.{% endif %}
                 </div>
                 {% for key, dimension in tabs %}

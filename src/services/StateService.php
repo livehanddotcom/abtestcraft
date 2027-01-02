@@ -28,6 +28,7 @@ class StateService extends Component
         CascadeService::QUEUED_REBUILD_KEY,
         StatsService::LOOKS_KEY,
         StatsService::PAGE_CHANGES_KEY,
+        StatsService::CROSS_CHECKS_KEY,
         PageVisitService::LANDINGS_KEY,
         NotificationService::DOUBT_SENT_KEY,
         RoutingService::TEMPLATE_USE_KEY,
@@ -77,6 +78,20 @@ class StateService extends Component
     }
 
     /**
+     * Change it if it's still what it was: of several who do that at once, one does
+     */
+    public function replace(string $key, string $was, string $value): bool
+    {
+        return Db::update(
+            self::TABLE,
+            ['value' => $value, 'dateUpdated' => Db::prepareDateForDb(new DateTime())],
+            ['key' => $key, 'value' => $was],
+            [],
+            false
+        ) > 0;
+    }
+
+    /**
      * @param string[] $keys
      * @return array<string, string> Those that are set
      */
@@ -92,6 +107,15 @@ class StateService extends Component
     public function delete(string $key): void
     {
         Db::delete(self::TABLE, ['key' => $key]);
+    }
+
+    /** What begins with this and hasn't been set for so long, in seconds */
+    public function deleteOld(string $prefix, int $age): int
+    {
+        return Db::delete(self::TABLE, ['and',
+            ['like', 'key', "$prefix%", false],
+            ['<', 'dateUpdated', Db::prepareDateForDb(new DateTime("-$age seconds"))],
+        ]);
     }
 
     /**

@@ -1,0 +1,226 @@
+{#
+ # Speed > Cloudflare: connect the site with one button, see whether it works, disconnect it
+ #
+ # data-abtc-usable: kept working on a read-only settings page (production, admin changes off). Nothing is in an `input`
+ # box, which Craft fades there. No field has a name: they aren't settings, so they aren't saved with the page.
+ # Variables: plugin, settings, ready (ReadyPagesService::summary()), cloudflare (Status::forSettings())
+ #}
+{% set hosts = cloudflare.hosts %}
+{# (Either way there's nothing to paste. A token in the site's environment also renews the list by itself.) #}
+{% set hasToken = cloudflare.hasToken %}
+{% set canSignIn = cloudflare.canSignIn and not hasToken %}
+{% set connect = hasToken ? 'connect' : (canSignIn ? 'sign-in' : null) %}
+{% set isConnected = hosts|filter(host => host.since) is not empty %}
+{% set hasProblem = hosts|filter(host => host.since and host.isPassed is same as(false)) is not empty %}
+{# (Hosts that were added later, or that Cloudflare refused) #}
+{% set isIncomplete = isConnected and hosts|filter(host => not host.since) is not empty %}
+{# (Cloudflare's list of tested pages: what connecting again would change about it) #}
+{% set isMissingPages = hosts|filter(host => host.missing or host.isEnding or host.needsRules) is not empty %}
+{% set isOutdated = isMissingPages or hosts|filter(host => host.over) is not empty %}
+{% set canSwitchOn = craft.app.config.general.allowAdminChanges and not settings.isSetInConfigFile('versionCache') %}
+{% set tokenUrl = 'https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=' ~ [
+    {key: 'zone_transform_rules', type: 'edit'},
+    {key: 'cache_settings', type: 'edit'},
+    {key: 'zone', type: 'read'},
+]|json_encode|url_encode ~ '&accountId=*&zoneId=all&name=ABTestCraft' %}
+
+{% macro text(rule, what, value, rows) %}
+    <p style="margin: 8px 0 2px;">The {{ what }}</p>
+    <div class="flex flex-nowrap" style="align-items: flex-start;">
+        <textarea class="text fullwidth code" rows="{{ rows }}" readonly data-abtc-usable aria-label="The {{ what }} of rule {{ rule }}" style="font-size: 11px;">{{ value }}</textarea>
+        <button type="button" class="btn small" data-abtc-usable data-abtc-do="copy">Copy<span class="visually-hidden"> the {{ what }} of rule {{ rule }}</span></button>
+    </div>
+{% endmacro %}
+
+{% macro pages(paths) %}
+    {%- for path in paths|slice(0, 5) %}<code>{{ path }}</code>{{ loop.last ? '' : ', ' }}{% endfor %}{{ paths|length > 5 ? ' and ' ~ (paths|length - 5) ~ ' more' : '' }}
+{%- endmacro %}
+
+{% macro withToken(tokenUrl, button, isConnected) %}
+    <ol style="margin: 8px 0 8px 18px; list-style: decimal;">
+        <li><a href="{{ tokenUrl }}" target="_blank" rel="noopener">Create a token at Cloudflare</a> for the site’s domain. It needs these three permissions, so add any that aren’t there yet: <strong>Transform Rules: Edit</strong>, <strong>Cache Rules: Edit</strong> and <strong>Zone: Read</strong>.</li>
+        <li>Paste it here. It’s used for this and isn’t kept, so you can delete it at Cloudflare afterwards.</li>
+    </ol>
+    <div class="flex">
+        <input type="password" class="text" size="50" autocomplete="off" spellcheck="false" aria-label="Cloudflare API token" data-abtc-usable>
+        <button type="button" class="btn submit" data-abtc-usable data-abtc-do="connect">{{ button }}</button>
+    </div>
+    {% if isConnected %}
+        <p class="light" style="margin: 8px 0 0;">Put a token for this domain in the site’s environment as <code>ABTESTCRAFT_CLOUDFLARE_TOKEN</code>, and you won’t have to do this again: ABTestCraft then renews the list of tested pages by itself.</p>
+    {% endif %}
+{% endmacro %}
+
+<div class="field" data-abtc-cloudflare>
+    <div class="heading"><span class="h4" style="margin: 0;">Cloudflare (new)</span></div>
+    <div class="instructions">
+        <p>If the site is behind Cloudflare, visitors can get tested pages from there, close to them, without waiting for this server. Cloudflare has a copy of each version, so everyone still sees their own.</p>
+        {% if hosts and not isConnected %}
+            <p>Does the web server’s own configuration (not Craft) redirect visitors by language or country, or only let some of them in? Do that at Cloudflare first: it sends a copy without asking this server.</p>
+        {% endif %}
+    </div>
+
+    {% if not hosts %}
+        <p class="light" style="margin: 0;">None of the sites has a base URL with its own host, like https://example.com/, so this can’t be connected.</p>
+    {% else %}
+        {% for name, host in hosts|filter(host => isConnected) %}
+            <p style="margin: 0 0 6px;">
+                <span class="status {{ host.since ? (host.isPassed is null ? 'pending' : (host.isPassed ? (host.needsRules ? 'pending' : 'on') : 'off')) : 'disabled' }}" aria-hidden="true"></span>
+                <strong>{{ name }}</strong>
+                {% if host.since %}
+                    {{ host.text }}
+                    {% if host.time %}<span class="light">Checked {{ host.time|datetime('short') }} at {{ host.address }}</span>{% endif %}
+                {% else %}
+                    Not connected.
+                {% endif %}
+            </p>
+            {% if host.missing %}
+                <p class="warning has-icon" style="margin: 0 0 6px;"><span class="icon" aria-hidden="true"></span><span>Cloudflare doesn’t know yet that {{ host.missing|length == 1 ? 'this page is' : 'these pages are' }} tested: {{ _self.pages(host.missing) }}. Connect again, and new visitors get {{ host.missing|length == 1 ? 'it' : 'them' }} from there too.</span></p>
+            {% elseif host.isEnding %}
+                <p class="warning has-icon" style="margin: 0 0 6px;"><span class="icon" aria-hidden="true"></span><span>Cloudflare’s list of tested pages only lasts six months, and they’re nearly over. Connect again to renew it. Without it, new visitors get their first page from this server.</span></p>
+            {% elseif host.over %}
+                <p class="light" style="margin: 0 0 6px;">Still on Cloudflare’s list, but not tested any more: {{ _self.pages(host.over) }}. Connect again when it suits you, so that a page cache works there for new visitors too.</p>
+            {% endif %}
+        {% endfor %}
+
+        {% if isConnected %}
+            {% if not settings.versionCache %}
+                <p class="warning has-icon" style="margin: 0 0 6px;"><span class="icon" aria-hidden="true"></span><span>It does nothing while “Keep tested pages ready” is off: the copies are made of those pages.</span></p>
+            {% elseif ready.all ?? 0 %}
+                {% set views = plugin.cloudflareCopies.viewsToday() %}
+                <p style="margin: 0 0 6px;">
+                    Tested pages that can have copies: {{ ready.forNew }} of {{ ready.all }} for new visitors, {{ ready.copies }} of {{ ready.all }} for those who come back. Page views from Cloudflare today: {{ views ? 'about ' ~ views|number : 'none yet' }}.
+                    {% if min(ready.forNew, ready.copies) < ready.all %}<span class="light">A page has them after a few visitors of each version, on computers and on phones. “Get help” below says why one doesn’t.</span>{% endif %}
+                </p>
+            {% endif %}
+        {% endif %}
+
+        <div class="flex" style="margin: 10px 0 4px;">
+            {% if connect and (not isConnected or hasProblem or isIncomplete or isOutdated) %}
+                <button type="button" class="btn{{ isConnected and not hasProblem and not isMissingPages ? '' : ' submit' }}" data-abtc-usable data-abtc-do="{{ connect }}">{{ isConnected ? 'Connect again' : 'Connect to Cloudflare' }}</button>
+            {% endif %}
+            {% if isConnected %}
+                <button type="button" class="btn" data-abtc-usable data-abtc-do="check">Check now</button>
+                <button type="button" class="btn" data-abtc-usable data-abtc-do="ask">Disconnect</button>
+            {% endif %}
+            <span role="status" data-abtc-said></span>
+        </div>
+
+        {% if isConnected and hasToken and not isOutdated %}
+            <p class="light" style="margin: 0 0 8px;">The list of tested pages at Cloudflare is renewed by itself, with the token in the site’s environment (<code>ABTESTCRAFT_CLOUDFLARE_TOKEN</code>).</p>
+        {% elseif not isConnected %}
+            {% if hasToken %}
+                <p class="light" style="margin: 0 0 8px;">With the token in the site’s environment (<code>ABTESTCRAFT_CLOUDFLARE_TOKEN</code>), ABTestCraft adds its rules to the site’s domain at Cloudflare, which works on any plan, and checks that everything works.</p>
+            {% elseif canSignIn %}
+                <p class="light" style="margin: 0 0 8px;">You sign in at Cloudflare and approve ABTestCraft. It adds its rules to the site’s domain, gives the access back, and checks that everything works.</p>
+            {% endif %}
+            {% if not settings.versionCache %}
+                <p class="light" style="margin: 0 0 8px;">{{ canSwitchOn ? 'This also switches on “Keep tested pages ready”: the copies are made of those pages.' : '“Keep tested pages ready” has to be on as well: switch it on where settings can be changed, and deploy that.' }}</p>
+            {% endif %}
+        {% endif %}
+
+        {% if hasToken %}
+        {% elseif canSignIn or isConnected %}
+            <details style="margin-bottom: 8px;"{{ (isOutdated or hasProblem) and not canSignIn ? ' open' }}>
+                <summary>{{ isConnected ? 'Connect again with an API token' : 'Use an API token instead' }}</summary>
+                {{ _self.withToken(tokenUrl, 'Connect', isConnected) }}
+            </details>
+        {% else %}
+            <p style="margin: 0;">It adds its rules to the site’s domain at Cloudflare, which works on any plan:</p>
+            {{ _self.withToken(tokenUrl, 'Connect to Cloudflare') }}
+        {% endif %}
+
+        <details>
+            <summary>{{ isConnected ? 'See the rules' : 'Add the rules by hand' }}</summary>
+            <p style="margin: 8px 0;">These two are for visitors who come back, and never change. New visitors need two more, one of them with the list of tested pages. <code>php craft abtestcraft/cloudflare/rules</code> shows all of them.</p>
+            <p style="margin: 8px 0 0;"><strong>1.</strong> At Cloudflare, open the domain, then <a href="https://dash.cloudflare.com/?to=/:account/:zone/rules/overview" target="_blank" rel="noopener">Rules → Overview</a> → Create rule → <strong>URL Rewrite Rule</strong>. Name it <strong>ABTestCraft 1</strong>. Choose <strong>Custom filter expression</strong> → <strong>Edit expression</strong>. Leave Path on <strong>Preserve</strong>, and set Query to <strong>Rewrite to</strong> → <strong>Dynamic</strong>.</p>
+            {{ _self.text(1, 'filter expression', cloudflare.rewriteWhen, 4) }}
+            {{ _self.text(1, 'query', cloudflare.rewriteTo, 1) }}
+            <p style="margin: 14px 0 0;"><strong>2.</strong> Then <a href="https://dash.cloudflare.com/?to=/:account/:zone/caching/cache-rules" target="_blank" rel="noopener">Caching → Cache Rules</a> → Create rule. Name it <strong>ABTestCraft 2</strong>. Choose <strong>Custom filter expression</strong> → <strong>Edit expression</strong>, then:</p>
+            <ul style="margin: 4px 0 0 18px; list-style: disc;">
+                <li>Cache eligibility: <strong>Eligible for cache</strong></li>
+                <li>Edge TTL: <strong>Use cache control-header if present, bypass cache if not</strong></li>
+                <li>Browser TTL: <strong>Respect origin</strong></li>
+                <li>Place at: <strong>Last</strong></li>
+            </ul>
+            {{ _self.text(2, 'filter expression', cloudflare.cacheWhen, 3) }}
+            <p style="margin: 8px 0;">For Terraform or the API: <code>php craft abtestcraft/cloudflare/rules --json</code></p>
+            {% if not isConnected %}
+                <button type="button" class="btn" data-abtc-usable data-abtc-do="check">I’ve added them: check and connect</button>
+            {% endif %}
+        </details>
+    {% endif %}
+
+    <dialog class="abtc-cloudflare-end" aria-label="Disconnect from Cloudflare" style="max-width: 480px; padding: 24px; border: 0; border-radius: 6px; box-shadow: 0 5px 20px rgba(0, 0, 0, .3);">
+        <h2 style="margin-top: 0;">Disconnect from Cloudflare?</h2>
+        <p>Within about ten minutes, visitors get every tested page from this server again. {{ connect ? 'ABTestCraft’s rules can be removed from Cloudflare as well' ~ (canSignIn ? ': you sign in there for that.' : '.') : 'After that, delete ABTestCraft’s rules at Cloudflare: their names start with “ABTestCraft”. If another site in the same domain uses it too, only delete the one that names this site.' }}</p>
+        <div class="flex">
+            {% if connect %}
+                <button type="button" class="btn submit" data-abtc-usable data-abtc-do="{{ hasToken ? 'disconnect' : 'sign-in' }}" data-abtc-remove>Disconnect and remove the rules</button>
+            {% endif %}
+            <button type="button" class="btn{{ connect ? '' : ' submit' }}" data-abtc-usable data-abtc-do="disconnect">{{ connect ? 'Only disconnect' : 'Disconnect' }}</button>
+            <button type="button" class="btn" data-abtc-usable data-abtc-do="cancel">Cancel</button>
+        </div>
+    </dialog>
+</div>
+
+{% js %}
+(() => {
+    const root = document.querySelector('[data-abtc-cloudflare]');
+    const token = root.querySelector('input[type=password]');
+    const said = root.querySelector('[data-abtc-said]');
+    const dialog = root.querySelector('dialog');
+    const buttons = [...root.querySelectorAll('button')];
+
+    const copy = async (button) => {
+        const text = button.previousElementSibling;
+        const label = button.firstChild; // (What comes after it is for screen readers)
+        text.select();
+        try {
+            await navigator.clipboard.writeText(text.value);
+        } catch {
+            document.execCommand('copy'); // Without HTTPS there's no clipboard API
+        }
+        label.data = 'Copied';
+        setTimeout(() => { label.data = 'Copy'; }, 2000);
+    };
+
+    const ask = async (button, action) => {
+        dialog.close();
+        (dialog.contains(button) ? root.querySelector('[data-abtc-do=ask]') : button).parentNode.append(said);
+        buttons.forEach((one) => { one.disabled = true; });
+        button.classList.add('loading');
+        said.textContent = action === 'check' || action === 'connect' ? 'This can take half a minute…' : '';
+        const data = action === 'connect' ? {token: token?.value ?? ''} : {remove: 'abtcRemove' in button.dataset ? 1 : 0};
+        try {
+            const answer = (await Craft.sendActionRequest('POST', 'abtestcraft/cloudflare/' + action, {data})).data;
+            if (answer.url) {
+                window.location.href = answer.url;
+            } else {
+                window.location.reload();
+            }
+        } catch (error) {
+            said.textContent = error?.response?.data?.message || 'That didn’t work. Reload the page and try again.';
+            button.classList.remove('loading');
+            buttons.forEach((one) => { one.disabled = false; });
+            button.focus();
+        }
+    };
+
+    root.addEventListener('click', (event) => {
+        const button = event.target.closest('button[data-abtc-do]');
+        if (!button) {
+            return;
+        }
+        const action = button.dataset.abtcDo;
+        const own = {copy: () => copy(button), ask: () => dialog.showModal(), cancel: () => dialog.close()}[action];
+        own ? own() : ask(button, action);
+    });
+    // Not the settings form
+    token?.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            root.querySelector('[data-abtc-do=connect]').click();
+        }
+    });
+})();
+{% endjs %}

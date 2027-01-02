@@ -23,8 +23,14 @@ use craft\services\Plugins;
 use craft\services\ProjectConfig;
 use craft\services\Structures;
 use craft\services\UserPermissions;
+use craft\web\Request as WebRequest;
 use craft\web\UrlManager;
 use craft\web\View;
+use livehand\abtestcraft\cloudflare\Check;
+use livehand\abtestcraft\cloudflare\Copies;
+use livehand\abtestcraft\cloudflare\FirstCopies;
+use livehand\abtestcraft\cloudflare\GivenCopies;
+use livehand\abtestcraft\cloudflare\Status;
 use livehand\abtestcraft\console\controllers\TestsController as ConsoleTestsController;
 use livehand\abtestcraft\helpers\AddedSites;
 use livehand\abtestcraft\helpers\FailOpen;
@@ -119,6 +125,9 @@ use yii\base\Event;
  * @property VariantBlocksService $variantBlocks
  * @property VariantRepairsService $variantRepairs
  * @property RecipientsService $recipients
+ * @property Copies $cloudflareCopies
+ * @property FirstCopies $cloudflareFirstCopies
+ * @property Check $cloudflareCheck
  */
 class ABTestCraft extends BasePlugin
 {
@@ -173,6 +182,9 @@ class ABTestCraft extends BasePlugin
                 'variantRepairs' => VariantRepairsService::class,
                 'diagnostics' => DiagnosticsService::class,
                 'recipients' => RecipientsService::class,
+                'cloudflareCopies' => Copies::class,
+                'cloudflareFirstCopies' => FirstCopies::class,
+                'cloudflareCheck' => Check::class,
             ],
         ];
     }
@@ -201,7 +213,13 @@ class ABTestCraft extends BasePlugin
         }
 
         // Before Blitz serves a cached page (it decides as the app starts)
-        if (Craft::$app->getRequest()->getIsSiteRequest()) {
+        $request = Craft::$app->getRequest();
+        if ($request instanceof WebRequest && $request->getIsSiteRequest()) {
+            try {
+                $this->cloudflareCopies->begin($request);
+            } catch (\Throwable $e) {
+                FailOpen::log('Reading which copy Cloudflare asks for', $e);
+            }
             PageCacheService::registerBlitzRequestHandler();
         }
         ReadyPagesService::listenToQuestions();
@@ -377,6 +395,7 @@ class ABTestCraft extends BasePlugin
             'plugin' => $this,
             'settings' => $this->getSettings(),
             'licenseInfo' => $this->license->getStatusInfo(),
+            'cloudflare' => Status::forSettings(),
         ]);
     }
 
@@ -598,7 +617,8 @@ class ABTestCraft extends BasePlugin
         // Commerce goals: Purchases (with each order's value) and Added to cart
         $this->commerce->registerEventHandlers();
 
-        // Garbage collection: cart links of abandoned carts, and what's remembered about deleted tests
+        // Garbage collection: cart links of abandoned carts, what's remembered about deleted tests, and copies at
+        // Cloudflare that are long gone
         Event::on(\craft\services\Gc::class, \craft\services\Gc::EVENT_RUN, function () {
             try {
                 $this->commerce->deleteStaleCartLinks();
@@ -607,6 +627,7 @@ class ABTestCraft extends BasePlugin
             }
             try {
                 $this->state->deleteForDeletedTests();
+                $this->state->deleteOld(GivenCopies::KEY, 86400);
             } catch (\Throwable $e) {
                 Craft::warning('Removing the state of deleted tests failed: ' . $e->getMessage(), __METHOD__);
             }

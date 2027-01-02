@@ -16,6 +16,7 @@ use craft\services\Elements;
 use craft\web\Request as WebRequest;
 use craft\web\Response;
 use DateTime;
+use livehand\abtestcraft\cloudflare\Caching;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\TestedPages;
 use livehand\abtestcraft\helpers\VersionBlocks;
@@ -235,6 +236,10 @@ class PageCacheService extends Component
             if (str_ends_with(strtolower((string) $name), 'cdn-cache-control')) {
                 $headers->set((string) $name, 'private, no-cache');
             }
+        }
+        if (ABTestCraft::getInstance()->cloudflareCopies->isAsked()) {
+            // Cloudflare's rule for copies leaves it to this header
+            $headers->set(Caching::HEADER, 'no-store');
         }
         // Akamai, nginx, LiteSpeed: without them, they go by Cache-Control
         foreach (['Edge-Control', 'X-Accel-Expires', 'X-LiteSpeed-Cache-Control'] as $name) {

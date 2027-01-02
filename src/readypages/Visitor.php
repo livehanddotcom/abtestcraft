@@ -16,6 +16,7 @@ final class Visitor
      * @param string $network The part of the internet they're in, as a hash: everyone in an office has the same
      * @param array<string, string|null> $answers What they'd answer a page that asks (Traits)
      * @param string $kind Those of their traits a page is likely to choose something by, in one
+     * @param string $new For someone who's new to the site: which link they followed (Traits). '' for anybody else.
      */
     public function __construct(
         public readonly array $traits,
@@ -23,6 +24,7 @@ final class Visitor
         public readonly string $network,
         private readonly array $answers = [],
         public readonly string $kind = '',
+        public readonly string $new = '',
     ) {
     }
 

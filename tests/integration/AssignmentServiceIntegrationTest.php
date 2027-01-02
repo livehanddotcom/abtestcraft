@@ -94,10 +94,14 @@ class AssignmentServiceIntegrationTest extends Unit
         $result = $method->invoke($this->service, '_abtestcraft_1_testhandle', '');
         $this->assertNull($result, 'Empty string should be rejected');
 
-        // Since 1.10.0: the version, a dot, and 12 hex characters of the test's UID
-        $value = 'variant2.0a1b2c3d4e5f';
-        $this->assertSame($value, $method->invoke($this->service, '_abtestcraft_1_testhandle', $value));
-        foreach (['variant.', 'variant.0a1b2c3d4e5', 'variant.0A1B2C3D4E5F', 'variant.0a1b2c3d4e5f.1', 'nope.0a1b2c3d4e5f'] as $bad) {
+        // Since 1.10.0: the version, a dot, and 12 hex characters of the test's UID. If their browser made the cookie,
+        // another dot and the time the page's copy was made
+        foreach (['variant2.0a1b2c3d4e5f', 'variant2.0a1b2c3d4e5f.1798862400'] as $value) {
+            $this->assertSame($value, $method->invoke($this->service, '_abtestcraft_1_testhandle', $value));
+        }
+        $code = 'variant.0a1b2c3d4e5f';
+        $times = ["{$code}.", "{$code}.1", "{$code}.soon", "{$code}.1798862400.1", 'variant.1798862400', 'variant..1798862400'];
+        foreach (['variant.', 'variant.0a1b2c3d4e5', 'variant.0A1B2C3D4E5F', 'nope.0a1b2c3d4e5f', ...$times] as $bad) {
             $this->assertNull($method->invoke($this->service, '_abtestcraft_1_testhandle', $bad), $bad);
         }
     }

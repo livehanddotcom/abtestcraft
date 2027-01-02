@@ -94,8 +94,10 @@ trait ReadyVisits
             $db->createCommand()->dropTableIfExists($table)->execute();
         }
         ABTestCraft::getInstance()->getSettings()->versionCache = false;
-        // What "Get help" would still say about this test's site in the next one
-        array_map(Craft::$app->getCache()->delete(...), ['abtestcraft.readyPages.obstacle', 'abtestcraft.missedChange']);
+        // What would still be known about this test's site and visitors in the next one
+        array_map(Craft::$app->getCache()->delete(...), [
+            'abtestcraft.readyPages.obstacle', 'abtestcraft.missedChange', 'abtestcraft.commonHeaders',
+        ]);
         $this->leaveSite();
     }
 
@@ -240,7 +242,9 @@ trait ReadyVisits
         // (Whatever changed something here is done with it)
         SitesTurn::end();
         $ip = 20 + $who % 100 . '.' . intdiv($who, 100) . '.3.9';
-        $headers = ["X-Forwarded-For: $ip", ...$headers];
+        // (What a browser says when someone opens a page, unless the test says something else)
+        $for = preg_grep('/^Sec-Fetch-Dest:/i', $headers) === [] ? ['Sec-Fetch-Dest: document'] : [];
+        $headers = ["X-Forwarded-For: $ip", ...$for, ...$headers];
         $cache = Craft::$app->getCache();
         $cache->delete('abtestcraft.test.slow');
         $whileItsMade = $meanwhile === null ? null : function () use ($meanwhile, $cache): void {

@@ -16,6 +16,7 @@ use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\helpers\LockWait;
+use livehand\abtestcraft\helpers\SiteTime;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Test;
@@ -50,7 +51,8 @@ class HistoryIntegrationTest extends Unit
     {
         $tests = ABTestCraft::getInstance()->tests;
         $test = $this->createTest(['status' => Test::STATUS_PAUSED, 'startedAt' => '-10 days', 'pausedAt' => '-4 days']);
-        $this->assertSame(6, intdiv((int) $test->getActiveSeconds(), 86400), 'Running until the pause began');
+        // (An hour more or less if the clocks changed meanwhile)
+        $this->assertEqualsWithDelta(6 * 86400, $test->getActiveSeconds(), 3660, 'Running until the pause began');
         $this->assertSame(6, $this->daysRunning($test), 'The pause so far doesn\'t count');
 
         $this->assertTrue($tests->startTest($test));
@@ -187,6 +189,63 @@ class HistoryIntegrationTest extends Unit
         $this->assertStringEndsWith('(bigger button)', $changes['Name']);
         $this->assertStringStartsWith('Off → Pause if the variant converts 25% worse', $changes['Safety guardrail']);
         $this->assertCount(3, $changes);
+    }
+
+    /** Results across a changed split go by the one that each day's visitors came by */
+    public function testTheSplitOfEachDayIsKnownAfterItWasChanged(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest(['status' => Test::STATUS_COMPLETED, 'startedAt' => '2026-11-08 12:00']);
+        TestVariants::add((int) $test->id, $test->getFirstVariant()->entryId, share: 25, key: 'variant2');
+        $test = $plugin->tests->getTestById((int) $test->id);
+        $test->getFirstVariant()->trafficShare = 25;
+        $change = function (Test $test, DateTime $at, string $from, string $to) use ($plugin): void {
+            $changes = [['label' => 'Traffic split', 'from' => $from, 'to' => $to]];
+            $item = $plugin->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => $changes]);
+            Db::update('{{%abtestcraft_activity}}', ['eventAt' => Db::prepareDateForDb($at)], ['id' => $item->id]);
+        };
+        $at = fn(int $day, int $hour): DateTime => new DateTime("2026-11-$day $hour:00", SiteTime::zone());
+        $test->endedAt = $at(20, 9);
+        $splits = [
+            '90% original, 5% variant A, 5% variant B', '70% original, 20% variant A, 10% variant B',
+            '34% original, 33% variant A, 33% variant B', '40% original, 30% variant A, 30% variant B',
+            '50% original, 25% variant A, 25% variant B',
+        ];
+        foreach ([$at(12, 6), $at(12, 18), $at(17, 12), $at(20, 3)] as $i => $when) {
+            $change($test, $when, $splits[$i], $splits[$i + 1]);
+        }
+        $shares = fn(int ...$shares): array => array_combine(['control', 'variant', 'variant2'], $shares);
+        // Each with the moment it was changed to, the one of now first
+        $expected = [
+            [$at(20, 3), $shares(50, 25, 25)], [$at(17, 12), $shares(40, 30, 30)], [$at(12, 18), $shares(34, 33, 33)],
+            [$at(12, 6), $shares(70, 20, 10)], [null, $shares(90, 5, 5)],
+        ];
+        $times = [PHP_INT_MAX, ...array_map(fn(array $one): int => $one[0]?->getTimestamp() ?? 0, $expected)];
+        foreach ($plugin->activity->splitsOf($test) as $i => $split) {
+            $is = ['from' => $times[$i + 1], 'to' => $times[$i], 'shares' => $expected[$i][1]];
+            $this->assertSame($is, $split, "Split $i");
+        }
+        $this->assertCount(5, $plugin->activity->splitsOf($test));
+
+        // Days with more than one aren't compared with any
+        $dates = array_map(fn(int $day): string => "2026-11-$day", range(11, 20));
+        $days = $plugin->activity->splitsOn($test, $dates);
+        $this->assertSame([
+            '2026-11-11' => $shares(90, 5, 5), '2026-11-13' => $shares(34, 33, 33), '2026-11-14' => $shares(34, 33, 33),
+            '2026-11-15' => $shares(34, 33, 33), '2026-11-16' => $shares(34, 33, 33),
+            '2026-11-18' => $shares(40, 30, 30), '2026-11-19' => $shares(40, 30, 30),
+        ], $days);
+
+        // One that can't be read isn't guessed at
+        $change($test, $at(10, 12), 'a', $splits[0]);
+        $dates = ['2026-11-09', '2026-11-10', '2026-11-11'];
+        $this->assertSame(['2026-11-11'], array_keys($plugin->activity->splitsOn($test, $dates)));
+        $this->assertNull($plugin->activity->splitsOf($test)[5]['shares']);
+
+        // Never changed: the same one all along
+        $plain = $this->createTest(['status' => Test::STATUS_RUNNING]);
+        $always = ['from' => 0, 'to' => PHP_INT_MAX, 'shares' => ['control' => 50, 'variant' => 50]];
+        $this->assertSame([$always], $plugin->activity->splitsOf($plain));
     }
 
     public function testAddingOrRemovingAGoalIsOnlyTheGoalsLine(): void
@@ -585,6 +644,9 @@ class HistoryIntegrationTest extends Unit
             'rulesQueued.999999991' => false,
             "winnerLooks.{$test->id}" => true,
             'winnerLooks.999999991' => false,
+            "crossChecks.{$test->id}" => true,
+            'crossChecks.999999991' => false,
+            'pageChanges.999999991' => false,
             'someoneElses.999999991' => true,
         ];
         foreach (array_keys($keys) as $key) {

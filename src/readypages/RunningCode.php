@@ -43,7 +43,7 @@ final class RunningCode
     /**
      * Whether a page was made by these files as they are now
      *
-     * @param string[] $files The site's files it was made from
+     * @param string[] $files The files it was made from, the packages' too
      * @param float $since When its visitor asked for it, less what servers' clocks may differ by
      * @return bool|null Null: some had only just changed. False: PHP has to be started again first.
      */
@@ -54,9 +54,12 @@ final class RunningCode
         foreach ($files as $file) {
             $changedAt = self::changedAt($file);
             $last = max($last, $changedAt);
+            $isPhp = str_ends_with($file, '.php');
             // (Twig has PHP forget a template that changed, if the host allows that)
-            if ($this->startedAt === null || str_ends_with($file, '.php')) {
-                $lastOfCode = max($lastOfCode, $changedAt);
+            if ($this->startedAt === null || $isPhp) {
+                // (Code that ran, and isn't there any more: PHP has it from before)
+                $isGone = $isPhp && $changedAt === 0 && !@file_exists($file);
+                $lastOfCode = $isGone ? PHP_INT_MAX : max($lastOfCode, $changedAt);
             }
         }
 

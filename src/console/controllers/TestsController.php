@@ -118,14 +118,20 @@ class TestsController extends Controller
     /**
      * Why the results can't be trusted, if there's a reason
      */
-    private static function trustWarning(array $stats): ?string
+    private static function trustWarning(Test $test, array $stats): ?string
     {
         if ($stats['unevenGoalSince'] !== null) {
             return "These results can't be trusted: a goal was added or changed and the traffic split changed during "
                 . 'the test.';
         }
 
-        return isset($stats['doubt']) ? "Don't rely on these results yet. {$stats['doubt']['text']}" : null;
+        if (!isset($stats['doubt'])) {
+            return null;
+        }
+        $advice = $test->isCompleted() ? null : $stats['doubt']['advice'] ?? null;
+
+        return "Don't rely on these results" . ($test->isCompleted() ? '' : ' yet') . ". {$stats['doubt']['text']}"
+            . ($advice !== null ? " $advice" : '');
     }
 
     /**
@@ -218,7 +224,7 @@ class TestsController extends Controller
             $this->stdout("  Improvement: {$improvementStr}\n", $improvementColor);
         }
 
-        $warning = self::trustWarning($stats);
+        $warning = self::trustWarning($model, $stats);
         if ($warning !== null) {
             $this->stdout("  Warning: {$warning}\n", Console::FG_RED);
         }
@@ -336,6 +342,7 @@ class TestsController extends Controller
                 }
                 if ($deleted === 0) {
                     ABTestCraft::getInstance()->stats->rememberPageChanges($test);
+                    ABTestCraft::getInstance()->stats->rememberCrossChecks($test);
                 }
                 $db->createCommand()
                     ->delete('{{%abtestcraft_visitor_goals}}', [
@@ -453,7 +460,7 @@ class TestsController extends Controller
         if ($byNumbers !== null) {
             $rows[] = ['Winner by the numbers', $byNumbers];
         }
-        $warning = self::trustWarning($stats);
+        $warning = self::trustWarning($model, $stats);
         if ($warning !== null) {
             $rows[] = ['Warning', $warning];
         }
@@ -465,6 +472,7 @@ class TestsController extends Controller
             'better' => 'likely better',
             'worse' => 'likely worse',
             'noDifference' => 'No clear difference',
+            'notCompared' => 'Not compared',
             'tooFew' => $stats['judgedOn'] === 'revenue'
                 ? 'Too few visitors or buyers to tell'
                 : 'Too few visitors to tell',
@@ -491,6 +499,9 @@ class TestsController extends Controller
         $rows[] = $header;
         if ($stats['breakdownSince'] instanceof \DateTime) {
             $rows[] = ['Groups counted from', $stats['breakdownSince']->format('Y-m-d')];
+        }
+        if ($stats['breakdownDoubt'] !== null) {
+            $rows[] = ['Groups not compared', $stats['breakdownDoubt']];
         }
         foreach ($stats['breakdown'] as $dimension => $breakdown) {
             foreach ([...$breakdown['rows'], $breakdown['total']] as $row) {

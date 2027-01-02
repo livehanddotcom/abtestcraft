@@ -8,6 +8,7 @@ use Codeception\Test\Unit;
 use livehand\abtestcraft\readypages\Fingerprint;
 use livehand\abtestcraft\readypages\Questions;
 use livehand\abtestcraft\readypages\SeenPages;
+use livehand\abtestcraft\readypages\Traits;
 use livehand\abtestcraft\readypages\Visitor;
 
 /**
@@ -27,7 +28,15 @@ final class SeenPagesTest extends Unit
     /** Where the page of a visitor is, someone from a network that wasn't seen yet */
     private function placeFor(SeenPages $seen, array $traits, string $network = 'elsewhere'): ?int
     {
-        return $seen->placeFor(new Visitor($traits, ['someone'], $network));
+        return $seen->placeFor(self::visitor($traits, 'someone', $network));
+    }
+
+    /** Someone without a cookie is new to the site, and opened the page in a browser */
+    private static function visitor(array $traits, string $id, string $network): Visitor
+    {
+        $isNew = isset($traits['cookies']) && $traits['cookies'] === (new Traits([], [], ''))->values['cookies'];
+
+        return new Visitor($traits, [$id], $network, new: $isNew ? $traits['link'] : '');
     }
 
     /** One render: what a visitor got, and who they were (each in a network of their own, by default) */
@@ -40,7 +49,7 @@ final class SeenPagesTest extends Unit
         ?string $network = null,
         bool $hasErrors = false,
     ): ?int {
-        $visitor = new Visitor($traits, [$id], $network ?? $id);
+        $visitor = self::visitor($traits, $id, $network ?? $id);
         $place = $seen->learn(new Fingerprint($page), $visitor, self::NOW + $after, hasErrors: $hasErrors);
         if ($place !== null) {
             $seen->keepUntil($place, self::NOW + $after + 1800, self::NOW + $after);
@@ -57,6 +66,126 @@ final class SeenPagesTest extends Unit
         $this->render($seen, $page, $traits, 'eve', $after);
 
         return $place;
+    }
+
+    /**
+     * Someone new to the site
+     *
+     * @param array<string, string> $more
+     * @return array<string, string>
+     */
+    private static function newcomer(string $device, string $query = '', array $more = []): array
+    {
+        return (new Traits(['user-agent' => $device], [], $query, isMobile: $device))->values + $more;
+    }
+
+    /** Whoever is new gets the same page: on computers and phones, and wherever they are */
+    public function testWhereThePageOfEveryoneNewIs(): void
+    {
+        $seen = $this->seen();
+        $at = static fn(bool $isFromAd = false, ?array $traits = null, int $after = 0): ?int => $seen->placeForNew(
+            $isFromAd,
+            self::NOW + $after,
+            $traits === null ? null : self::visitor($traits, 'someone', 'elsewhere'),
+        );
+        [$computer, $phone] = [self::newcomer(Traits::COMPUTER), self::newcomer(Traits::PHONE)];
+        $this->share($seen, 'page', $computer);
+        $this->assertNull($at(), 'Phones may have another page');
+        $this->render($seen, 'page', $phone, 'kim');
+        $this->assertSame(0, $at());
+        $this->assertSame(0, $at(traits: $phone));
+        $german = self::newcomer(Traits::PHONE, more: ['language' => 'de']);
+        $this->assertNull($at(traits: $german), 'Nobody like them has been seen');
+        $this->render($seen, 'page', $german, 'uwe');
+        $this->assertSame(0, $at(traits: $german));
+
+        // Those from ads come to another address
+        $this->assertNull($at(isFromAd: true));
+        $this->render($seen, 'page', self::newcomer(Traits::PHONE, 'utm_source=mail'), 'ann');
+        $this->assertSame(0, $at(isFromAd: true));
+        $this->assertSame(0, $at(true, self::newcomer(Traits::COMPUTER, 'utm_term=shoes&utm_source=mail')));
+        $this->assertNull($at(true, self::newcomer(Traits::COMPUTER, 'utm_source=google')), 'Another campaign');
+
+        // Someone else who's new is made another one: that's no page for all of them. For an hour, if nobody else is.
+        $this->render($seen, 'other', self::newcomer(Traits::PHONE, more: ['language' => 'fr']), 'zoe');
+        $this->assertNull($at());
+        $this->assertNull($at(after: 3500));
+        $this->assertSame(0, $at(after: 3700));
+        $this->render($seen, 'other', self::newcomer(Traits::PHONE, more: ['language' => 'fr']), 'lea', 3700);
+        $this->assertNull($at(after: 9999));
+    }
+
+    /** Someone with a cookie can get another page than people who are new, without changing anything for those */
+    public function testPeopleWhoComeBackSayNothingAboutNewOnes(): void
+    {
+        $seen = $this->seen();
+        $known = (new Traits(['user-agent' => Traits::PHONE], ['popup' => 'closed'], isMobile: Traits::PHONE))->values;
+        $this->share($seen, 'page', $known);
+        $this->assertNull($seen->placeForNew(false, self::NOW));
+        $this->share($seen, 'page for new ones', self::newcomer(Traits::PHONE));
+        $this->render($seen, 'page for new ones', self::newcomer(Traits::COMPUTER), 'kim');
+        $this->assertSame(1, $seen->placeForNew(false, self::NOW));
+    }
+
+    /** ... and neither does somebody without cookies who sent the request by hand */
+    public function testRequestsSentByHandSayNothingAboutNewOnes(): void
+    {
+        $byHand = static fn(string $id, string $device) => new Visitor(
+            self::newcomer($device, more: ['header hx-request' => 'true']),
+            [$id],
+            $id,
+        );
+        $come = function (SeenPages $seen, string $page) use ($byHand): void {
+            foreach ([Traits::COMPUTER, Traits::PHONE, Traits::COMPUTER, Traits::PHONE] as $i => $device) {
+                $place = $seen->learn(new Fingerprint($page), $byHand("person $i", $device), self::NOW + 60 * $i);
+                if ($place !== null) {
+                    $seen->keepUntil($place, self::NOW + 1800, self::NOW);
+                }
+            }
+        };
+        $seen = $this->seen();
+        $come($seen, 'a part');
+        $this->assertNull($seen->placeForNew(false, self::NOW));
+
+        $seen = $this->seen();
+        $this->share($seen, 'page', self::newcomer(Traits::PHONE));
+        $this->render($seen, 'page', self::newcomer(Traits::COMPUTER), 'kim');
+        $come($seen, 'a part');
+        $this->assertSame(0, $seen->placeForNew(false, self::NOW));
+        $this->assertNull($seen->placeForNew(false, self::NOW, $byHand('someone', Traits::PHONE)));
+    }
+
+    /** Three networks: what only an office gets to see is the same page for two colleagues too */
+    public function testAPageForEveryoneNewIsKnownInThreeNetworks(): void
+    {
+        $seen = $this->seen();
+        foreach ([Traits::COMPUTER, Traits::PHONE, Traits::COMPUTER] as $i => $device) {
+            $this->render($seen, 'page', self::newcomer($device), "person $i", 60 * $i, "network " . $i % 2);
+        }
+        $this->assertNull($seen->placeForNew(false, self::NOW + 120));
+        $this->render($seen, 'page', self::newcomer(Traits::PHONE), 'person 3', 180, 'network 2');
+        $this->assertSame(0, $seen->placeForNew(false, self::NOW + 180));
+    }
+
+    /** The check opens the page with all that ads can add: is it still the one that others get? */
+    public function testWhetherAPageUsesWhatAdsAdd(): void
+    {
+        $names = ['gclid', 'utm_source'];
+        $check = self::newcomer(Traits::COMPUTER, 'gclid=Cj0KCQiA7t3rBhCJARIsA&utm_source=somebody');
+        $seen = $this->seen();
+        $this->share($seen, 'page', self::newcomer(Traits::PHONE));
+        $this->assertFalse($seen->isSameWith(0, $names));
+
+        $this->render($seen, 'page with somebody in a field', $check, 'the check');
+        $this->assertFalse($seen->isSameWith(0, $names));
+        $this->assertTrue($seen->isSameWith(1, $names), 'That one is only the check’s');
+        $this->assertFalse($seen->isSameWith(1, ['utm_source', 'gclid']));
+
+        $seen->forget();
+        $this->share($seen, 'page without a field', self::newcomer(Traits::PHONE));
+        $this->assertFalse($seen->isSameWith(0, $names), 'What was known goes with the page');
+        $this->render($seen, 'page without a field', $check, 'the check');
+        $this->assertTrue($seen->isSameWith(0, $names));
     }
 
     public function testAPageIsSharedOnceTwoVisitorsGotIt(): void

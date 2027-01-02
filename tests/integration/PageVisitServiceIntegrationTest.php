@@ -296,6 +296,21 @@ class PageVisitServiceIntegrationTest extends Unit
         $this->assertSame(1, $this->conversions($testId, 'variant', Goal::TYPE_FORM));
     }
 
+    /** Their browser put them in the test, and that hasn't got here yet (cloudflare\JoinScript) */
+    public function testAFormCountsInATestThatOnlyTheirCookiesKnowOf(): void
+    {
+        $testId = $this->createFormTest(Goal::SUCCESS_REDIRECT, '/thank-you');
+        $plugin = ABTestCraft::getInstance();
+        [$cookie, $value] = $plugin->assignment->cookieOf($plugin->tests->getTestById($testId), 'variant');
+        $_COOKIE[$cookie] = $value;
+        try {
+            $this->assertCount(1, $this->service->recordFormRedirects('https://example.com/thank-you', $this->remembered($testId)));
+        } finally {
+            unset($_COOKIE[$cookie]);
+        }
+        $this->assertSame(1, $this->conversions($testId, 'variant', Goal::TYPE_FORM));
+    }
+
     public function testAFormTheServerTurnedDownDoesntCount(): void
     {
         // The form posted back to its own page, which shows it again with errors
@@ -471,7 +486,8 @@ class PageVisitServiceIntegrationTest extends Unit
 
     /**
      * The page script's request needs the visitor's tests twice: for the goals reached, and for those that count on any
-     * page. Everywhere else they're read each time, as a request may change them in between.
+     * page. Everywhere else they're read each time, as a request may change them in between. Their cookies only cost
+     * another look if their browser made one that isn't from these: not for a test that's paused, say (R57-C2-T1).
      */
     public function testThePageScriptsRequestReadsTheVisitorsTestsOnce(): void
     {
@@ -504,13 +520,18 @@ class PageVisitServiceIntegrationTest extends Unit
 
             return $counts;
         };
+        $plugin = ABTestCraft::getInstance();
+        [$cookie, $value] = $plugin->assignment->cookieOf($plugin->tests->getTestById($id), 'variant');
         try {
             $request->setIsConsoleRequest(false);
             $request->cookieValidationKey = 'abtestcraft-test-cookie-key';
+            $_COOKIE[$cookie] = $value;
+            $_COOKIE['_abtestcraft_1_paused'] = 'variant.0a1b2c3d4e5f';
             $this->assertSame(['visitors' => 2, 'tests' => 2, 'goals' => 2], $reads());
             Craft::$app->controller = new TrackController('track', ABTestCraft::getInstance());
             $this->assertSame(['visitors' => 1, 'tests' => 1, 'goals' => 1], $reads());
         } finally {
+            unset($_COOKIE[$cookie], $_COOKIE['_abtestcraft_1_paused']);
             $request->setIsConsoleRequest($console);
             $request->cookieValidationKey = $cookieKey;
             Craft::$app->controller = $controller;

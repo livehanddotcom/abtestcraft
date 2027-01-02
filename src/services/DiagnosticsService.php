@@ -260,6 +260,21 @@ class DiagnosticsService extends Component
             if (!empty($stats['srm']['detected'])) {
                 $lines[] = '- Visitors are NOT split as configured (sample ratio check failed)';
             }
+            // (With tested pages from Cloudflare: TrackingService::recordMissedVisitor())
+            if (array_sum($stats['missedVisitors'] ?? []) > 0) {
+                $lines[] = '- Visitors whose first page was only known of later: ' . implode(' / ', array_map(
+                    fn(string $version, int $count) => ($stats['versionLabels'][$version] ?? $version) . ' ' . $count,
+                    array_keys($stats['missedVisitors']),
+                    $stats['missedVisitors']
+                )) . (isset($stats['lacksVisitors']) ? '. One lacks visitors: the result is doubted' : '');
+            }
+            // (StatsService::otherComparisons())
+            foreach ($stats['crossChecks'] ?? [] as $check => $holds) {
+                $lines[] = '- Compared by ' . ($check === 'split'
+                    ? 'the conversions alone, with the split there was when each visitor came'
+                    : 'the visitors who were counted when they came') . ': '
+                    . ($holds ? 'the same result' : 'the result is NOT clear');
+            }
             foreach ($stats['missingGoals'] ?? [] as $missing) {
                 $lines[] = '- ' . ($stats['versionLabels'][$missing['version']] ?? $missing['version'])
                     . " has no {$missing['goal']} conversions (about {$missing['expected']} expected)";

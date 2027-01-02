@@ -27,8 +27,30 @@ final class AskingCode
         . '|verbb/(?:formie|base))/~';
 
     /** A package's folders with what other requests are for: page views load some of it to know what there is */
-    private const FOR_OTHERS = '~/(?:controllers?|console|jobs?|queue|migrations|integrations?|gateways?|webhooks?'
-        . '|logs?)/~i';
+    private const FOR_OTHERS = '~/(?:controllers?|console|jobs?|queue|migrations)/~i';
+
+    /**
+     * Packages that look at parameters, but choose nothing by what ads add (Questions::AD): they take one whose name
+     * is in a setting, pass all of them on to a link, or have a class with such a name. Of the 100 most used plugins,
+     * these are all that look at any (December 2026). One that's missing costs its site's ads some speed.
+     */
+    private const NOT_ABOUT_ADS = '~^(?:craftcms/commerce|dolphiq/redirect|enupal/translate|nystudio107/craft-retour'
+        . '|nystudio107/craft-seomatic|rynpsc/craft-phone-number|vaersaagod/geomate|verbb/(?:hyper|knock-knock))/~';
+
+    /**
+     * Packages that ask Craft for the visitor's IP address, but for no page: they note it in a cart, a list or a log,
+     * send it along with a form, or let people in by it (Knock Knock, which tells every cache to keep away then). Of
+     * the 217 we looked at, these have it in a file that a page can use (January 2027).
+     */
+    private const NOT_ABOUT_IP = '~^(?:craftcms/commerce(?:-[\w-]+)?|diginov/craft-sentry-logger'
+        . '|hybridinteractive/craft-contact-form-extensions|matt-west/craft-recaptcha'
+        . '|verbb/(?:abandoned-cart|gift-voucher|knock-knock|wishlist))/~';
+
+    /** ... and others that let people in by it, but only while this setting of theirs says so */
+    private const GATES = [
+        'putyourlightson/craft-sherlock' => 'restrictFrontEndIpAddresses',
+        'verbb/patrol' => 'maintenanceModeEnabled',
+    ];
 
     private const NAME = '(?|"([^"$]+)"|\'([^\']+)\')';
 
@@ -48,6 +70,28 @@ final class AskingCode
     private const ASKING_CRAFT = '/->\s*(is(?=MobileBrowser\b)|(?:get)?(?:userAgent|referrer|\w+Languages?)\b)'
         . '|(\w*)(?:\(\))?\s*\??->\s*(?:get)?(?:raw)?(headers|cookies)\b(?:\(\))?'
         . '(?:\s*\??->\s*(?:(set|add|setDefault|removeAll)\b|\w+\s*\(\s*' . self::NAME . '))?/i';
+
+    /** What a template does on the server. The rest is for the browser: a script there can read its address itself. */
+    private const TWIG = '/\{\{.*?\}\}|\{%.*?%\}/s';
+
+    /** Other ways to a parameter: all of them as they're written, or one by its name (`request.get('utm_source')`) */
+    private const ASKING_ADDRESS = '/\bQUERY_STRING\b|(?:->|\.)\s*(?:getQ|q)ueryString\w*'
+        . '|\brequest(?:\(\))?\s*(?:\??->|\.)\s*get\s*\(\s*(?:' . self::NAME . ')?/i';
+
+    /** Any variable of the server by a name that isn't written there: `getenv($name)` */
+    private const ANY_VARIABLE = '/\bgetenv\s*\(\s*[^"\'\s]/i';
+
+    /** ... and any header */
+    private const ANY_HEADER = ['server *', 'header *'];
+
+    /** Not questions, but what a package's file has to do with the visitor's IP address: it knows a name of it */
+    private const NAMES_IP = 'names ip';
+
+    /** ... or it asks Craft for it. That's noticed (VisitorIp), but not always who it was (aboutIp()). */
+    private const ASKS_FOR_IP = 'asks for ip';
+
+    /** ... or it's one of GATES, and asks for it */
+    private const GATE = 'gate ';
 
     private const CACHE_KEY = 'abtestcraft.askingCode.';
     private const REMEMBERED_FOR = 30 * 86400;
@@ -98,6 +142,50 @@ final class AskingCode
         return array_values(array_unique(array_filter($asked)));
     }
 
+    /** Whether a piece of PHP looks at headers by a name that isn't written there: in a list, or all of them */
+    public static function isByAnyName(string $code): bool
+    {
+        return array_intersect(self::ANY_HEADER, [...self::in($code), ...self::askingCraft($code)]) !== []
+            || preg_match(self::ANY_VARIABLE, $code) === 1;
+    }
+
+    /**
+     * Whoever goes through all headers, or a list of them, can mean the visitor's IP address, and the answer to such a
+     * question leaves that out (Traits). So it's a question of its own where some package knows what it's called, or a
+     * setting does (aboutIp()). (The site's own files: UsedFiles::mentionIp().)
+     *
+     * @param string[] $questions All that were asked for a page
+     * @return string[]
+     */
+    public static function withIp(array $questions): array
+    {
+        $isForIp = in_array(self::NAMES_IP, $questions, true)
+            && array_intersect(self::ANY_HEADER, $questions) !== [];
+
+        return [
+            ...array_diff($questions, [self::NAMES_IP, self::ASKS_FOR_IP]),
+            ...($isForIp ? ['ip'] : []),
+        ];
+    }
+
+    /**
+     * What else has to do with the visitor's IP address (withIp()): a header's name in a setting, and a package that
+     * can be the one that asked Craft for it
+     *
+     * @param string[] $usedFiles PHP files and templates that were used when someone had asked Craft, if it can't be
+     *        told who that was
+     * @return string[]
+     */
+    public static function aboutIp(array $usedFiles): array
+    {
+        $isAsked = $usedFiles !== [] && in_array(self::ASKS_FOR_IP, self::inPackages($usedFiles), true);
+
+        return [
+            ...(VisitorIp::isNamedInSettings() ? [self::NAMES_IP] : []),
+            ...($isAsked ? ['ip'] : []),
+        ];
+    }
+
     /** @return string[] What a file asks */
     public static function inFile(string $file, string $code): array
     {
@@ -109,27 +197,68 @@ final class AskingCode
         return self::in(str_ends_with($file, '.php') ? php_strip_whitespace($file) : $code);
     }
 
+    /** @return string[] What a file of the site's own asks about ads (Questions::AD) */
+    public static function aboutAds(string $file, string $code): array
+    {
+        if (!str_ends_with($file, '.php')) {
+            preg_match_all(self::TWIG, (string) preg_replace('/\{#.*?#\}/s', '', $code), $parts);
+            $code = implode("\n", $parts[0]);
+        } elseif (preg_match(self::ASKING_ADDRESS, $code) === 1) {
+            $code = php_strip_whitespace($file);
+        }
+        $asked = self::inFile($file, $code);
+        preg_match_all(self::ASKING_ADDRESS, $code, $found, PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL);
+        foreach ($found as $match) {
+            $asked[] = (string) self::ofAddress($match[1] ?? null);
+        }
+
+        return self::ofAds($asked);
+    }
+
     /**
-     * What the packages' files ask that this request used
+     * What's asked about parameters, as questions about ads
      *
+     * @param string[] $asked
      * @return string[]
      */
-    public static function inPackages(): array
+    private static function ofAds(array $asked): array
+    {
+        return array_values(array_unique(preg_filter('/^parameter /', Questions::AD . ' ', $asked)));
+    }
+
+    /**
+     * What the packages' files ask, and what one of them has to do with the visitor's IP address (withIp())
+     *
+     * @param string[] $usedFiles PHP files and templates that this request used
+     * @return string[]
+     */
+    public static function inPackages(array $usedFiles): array
     {
         $files = [];
-        foreach (self::packageFiles(get_included_files()) as $path => $file) {
-            $files[substr(md5($path, true), 0, self::HASH_BYTES)] = $file;
+        foreach (self::packageFiles($usedFiles) as $path => $file) {
+            // (Composer's list says the same as before if only a package's code is another: with a patch, or when its
+            // folder is copied again)
+            $is = md5($path . ' ' . Sources::stateOf($file), true);
+            $files[substr($is, 0, self::HASH_BYTES)] = [$path, $file];
         }
         $cache = Craft::$app->getCache();
+        // (What's known of the packages before an update isn't needed any more)
         $installed = Craft::$app->getPath()->getVendorPath() . '/composer/installed.php';
-        $key = self::CACHE_KEY . md5(ABTestCraft::getInstance()->getVersion() . (string) @filemtime($installed));
+        $key = self::CACHE_KEY . md5(ABTestCraft::getInstance()->getVersion() . Sources::stateOf($installed));
         $known = $cache->get($key);
         ['files' => $searched, 'asked' => $asked] = is_array($known) ? $known : ['files' => '', 'asked' => []];
         $new = array_diff_key($files, array_flip(str_split($searched, self::HASH_BYTES)));
-        foreach ($new as $hash => $file) {
-            $questions = self::inFile($file, (string) @file_get_contents($file));
+        foreach ($new as $hash => [$path, $file]) {
+            $code = (string) @file_get_contents($file);
+            $questions = self::inFile($file, $code);
+            $ofAds = preg_match(self::NOT_ABOUT_ADS, $path) === 1 ? [] : self::ofAds($questions);
+            if (VisitorIp::isNamedIn($file, $code)) {
+                $isByAnyName = preg_match(self::ANY_VARIABLE, php_strip_whitespace($file)) === 1;
+                $questions[] = $isByAnyName ? 'ip' : self::NAMES_IP;
+            }
+            $questions = [...$questions, ...self::askingCraftForIp($path, $file, $code)];
             if ($questions !== []) {
-                $asked[$hash] = $questions;
+                $asked[$hash] = [...$questions, ...$ofAds];
             }
         }
         if ($new !== []) {
@@ -137,7 +266,37 @@ final class AskingCode
             $cache->set($key, ['files' => $searched, 'asked' => $asked], self::REMEMBERED_FOR);
         }
 
-        return array_values(array_unique(array_merge(...array_values(array_intersect_key($asked, $files)))));
+        $found = array_unique(array_merge(...array_values(array_intersect_key($asked, $files))));
+        $gates = preg_grep('/^' . self::GATE . '/', $found) ?: [];
+
+        return [...array_diff($found, $gates), ...(array_filter($gates, self::isClosed(...)) === [] ? [] : ['ip'])];
+    }
+
+    /** @return string[] What a package's file has to do with the visitor's IP address, if it asks Craft for it */
+    private static function askingCraftForIp(string $path, string $file, string $code): array
+    {
+        $isUnnoticed = VisitorIp::isAskedUnnoticedIn($file, $code);
+        $package = implode('/', array_slice(explode('/', $path), 0, 2));
+
+        return match (true) {
+            preg_match(self::NOT_ABOUT_IP, $path) === 1 => [],
+            !$isUnnoticed && !VisitorIp::isAskedIn($file, $code) => [],
+            isset(self::GATES[$package]) => [self::GATE . $package],
+            default => [$isUnnoticed ? 'ip' : self::ASKS_FOR_IP],
+        };
+    }
+
+    /** Whether a plugin that can let in only some people does so now */
+    private static function isClosed(string $gate): bool
+    {
+        $package = substr($gate, strlen(self::GATE));
+        foreach (Craft::$app->getPlugins()->getAllPlugins() as $plugin) {
+            if ($plugin->packageName === $package) {
+                return !empty($plugin->getSettings()->{self::GATES[$package]} ?? null);
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -176,7 +335,7 @@ final class AskingCode
         return match (true) {
             $name === null => 'server *',
             str_starts_with($name, 'HTTP_') => 'header ' . strtolower(strtr(substr($name, 5), '_', '-')),
-            in_array($name, ['REMOTE_ADDR', 'REMOTE_HOST'], true) => 'ip',
+            in_array($name, ['REMOTE_ADDR', 'REMOTE_HOST', 'GEOIP_ADDR'], true) => 'ip',
             KnownNames::isServerVariable($name) => null,
             default => "server $name",
         };

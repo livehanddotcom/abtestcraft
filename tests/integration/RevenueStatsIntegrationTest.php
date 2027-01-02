@@ -11,6 +11,7 @@ use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\helpers\ConvertedVisitors;
 use livehand\abtestcraft\helpers\Statistics;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
@@ -19,6 +20,8 @@ use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\services\CommerceService;
 use livehand\abtestcraft\services\StatsService;
+use livehand\abtestcraft\services\TrackingService;
+use livehand\abtestcraft\tests\Support\StoredResults;
 
 /**
  * Revenue results (1.9.0): revenue per visitor judged with Welch's t-test,
@@ -89,6 +92,106 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertEqualsWithDelta(10.0, $revenue['comparisons']['variant']['averageOrder']['difference'], 1e-9);
         $this->assertLessThan(20.0, $revenue['comparisons']['variant']['liftRange']['lower']);
         $this->assertGreaterThan(20.0, $revenue['comparisons']['variant']['liftRange']['upper']);
+    }
+
+    /**
+     * R57-O3-1, here for revenue: with pages from Cloudflare, something stopped the reports of 260 of the variant's
+     * visitors. Those of them who bought were found by their orders, and nobody knew of the other 130. So the result
+     * has to hold without them, and by what was spent alone (CrossChecksIntegrationTest).
+     */
+    public function testAWinnerByRevenueHasToBeOneWithoutThoseWhoWereMissed(): void
+    {
+        foreach ([['46.25', 'missingVisitors'], ['55', null]] as [$spent, $doubt]) {
+            $test = $this->createTest();
+            $this->visitors($test, ['control' => 4000, 'variant' => 3870], ['control' => 2000, 'variant' => 2200]);
+            $this->buyers($test, 'control', array_fill(0, 2000, 50.0));
+            $this->buyers($test, 'variant', array_fill(0, 2200, (float) $spent), missed: 130);
+            $result = static function () use ($test): array {
+                $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+
+                return [
+                    $stats['judgedOn'], $stats['winner'], $stats['crossChecks'], $stats['doubt']['reason'] ?? null,
+                ];
+            };
+            $this->assertSame([Goal::JUDGE_REVENUE, 'variant', [], null], $result());
+
+            $now = Db::prepareDateForDb(new DateTime());
+            Db::insert('{{%abtestcraft_daily_stats}}', [
+                'testId' => $test->id, 'date' => (new DateTime('-1 day'))->format('Y-m-d'), 'variant' => 'variant',
+                'goalType' => TrackingService::MISSED, 'visitors' => 130, 'dateCreated' => $now, 'dateUpdated' => $now,
+                'uid' => StringHelper::UUID(),
+            ]);
+            $holds = $doubt === null;
+            $checks = ['counted' => $holds, 'split' => $holds];
+            $this->assertSame([Goal::JUDGE_REVENUE, 'variant', $checks, $doubt], $result(), $spent);
+        }
+    }
+
+    /** After the traffic split was changed, more of the original's visitors are new, and haven't bought again yet */
+    public function testAWinnerByRevenueHasToBeOneByEachSplitThereWas(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        foreach ([[60.0, 30.0, false], [75.0, 45.0, true]] as [$before, $since, $holds]) {
+            $test = $this->createTest();
+            StoredResults::changeSplit($test, 10, '-6 days');
+            // (Visitors, those who bought, and what each of them spent)
+            $came = [
+                '-10 days' => ['control' => [2000, 1000, 60.0], 'variant' => [2000, 1000, $before]],
+                '-2 days' => ['control' => [4500, 2250, 30.0], 'variant' => [500, 250, $since]],
+            ];
+            foreach ($came as $at => $versions) {
+                foreach ($versions as $version => [$visitors, $buyers, $spent]) {
+                    StoredResults::add($test, $version, [$visitors], $at);
+                    $this->buyers($test, $version, array_fill(0, $buyers, $spent), at: $at);
+                }
+            }
+
+            $stats = $plugin->stats->getTestStats($test);
+            $this->assertSame([Goal::JUDGE_REVENUE, 'variant'], [$stats['judgedOn'], $stats['winner']]);
+            $this->assertSame(['split' => $holds], $stats['crossChecks']);
+            $this->assertSame($holds ? null : 'splitChanged', $stats['doubt']['reason'] ?? null);
+
+            // Cleanup keeps that once it has ended
+            TestRecord::updateAll(['status' => Test::STATUS_COMPLETED], ['id' => $test->id]);
+            $test = $plugin->tests->getTestById((int) $test->id);
+            $plugin->stats->rememberCrossChecks($test);
+            Db::delete('{{%abtestcraft_visitors}}', ['testId' => $test->id]);
+            $this->assertSame(['split' => $holds], $plugin->stats->getSummaryStats($test)['crossChecks']);
+        }
+    }
+
+    /** What a buyer spent is the same in each comparison: all their orders that count, without refunds, and capped */
+    public function testTheOtherComparisonsCountEachBuyerAsTheResultsDo(): void
+    {
+        $test = $this->createTest();
+        $this->visitors($test, ['control' => 2000, 'variant' => 2000]);
+        $this->buyers($test, 'control', [...array_fill(0, 148, 50.0), 20000.0, 25000.0]);
+        $this->buyers($test, 'variant', array_fill(0, 149, 60.0));
+        $twice = StoredResults::visitors($test, 'variant', 3, new DateTime());
+        $this->order($test, 'variant', $twice[0], 20.0, 22.0);
+        $this->order($test, 'variant', $twice[0], 100.0, 110.0, refundedNet: 70.0, refundedTotal: 77.0);
+        $this->order($test, 'variant', $twice[1], 30.0, 33.0, excluded: true);
+        $this->order($test, 'variant', $twice[1], 10.0, 11.0, refundedNet: 15.0, refundedTotal: 15.0);
+        $this->order($test, 'variant', $twice[2], 15000.0, 15000.0);
+        $this->order($test, 'variant', $twice[2], 15000.0, 15000.0);
+
+        foreach ([Settings::REVENUE_NET, Settings::REVENUE_TOTAL] as $counts) {
+            ABTestCraft::getInstance()->getSettings()->revenueCounts = $counts;
+            $revenue = ABTestCraft::getInstance()->stats->getTestStats($test)['revenue'];
+            $this->assertGreaterThan(0, $revenue['cappedBuyers']);
+            $visitors = ['control' => 2000, 'variant' => 2000];
+            $converted = ConvertedVisitors::whoBought($test, $revenue['capExact'], $visitors, []);
+            foreach ($visitors as $version => $count) {
+                $theirs = $converted->counted($version);
+                $perVisitor = $revenue['versions'][$version]['revenuePerVisitor'];
+                $this->assertEqualsWithDelta($perVisitor, $theirs['sum'] / $count, 1e-6, "$counts $version");
+            }
+            $this->assertEqualsWithDelta(
+                $revenue['comparisons']['variant']['pValue'],
+                $converted->amongCounted('control', 'variant')['p'],
+                1e-6
+            );
+        }
     }
 
     public function testTwoLargeOrdersCanLeaveTheRevenueChangeWithoutAnUpperLimit(): void
@@ -237,6 +340,29 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertSame(1.0, $stats['conversionRates']['control']);
         $this->assertNotNull($stats['revenue']);
         $this->assertSame(1000.0, $stats['revenue']['versions']['variant']['revenue']);
+    }
+
+    /** Judged on the other one, a test has its first look at that. (By the rate it's 98.5% sure: too little later on) */
+    public function testRateAndRevenueAreTwoQuestions(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest();
+        $this->visitors($test, ['control' => 4000, 'variant' => 4000], ['control' => 2000, 'variant' => 2110]);
+        $this->buyers($test, 'control', array_fill(0, 2000, 50.0));
+        $this->buyers($test, 'variant', array_fill(0, 2110, 47.4));
+        $stats = $plugin->stats->getSummaryStats($test);
+        $this->assertSame([Goal::JUDGE_REVENUE, true, null], [
+            $stats['judgedOn'], $stats['verdictReady'], $stats['winner'],
+        ]);
+
+        $config = (string) json_encode(['judgeOn' => Goal::JUDGE_RATE]);
+        Db::update('{{%abtestcraft_goals}}', ['config' => $config], ['testId' => $test->id]);
+        $plugin->stats->invalidateStatsCache((int) $test->id);
+        // (For a minute each service keeps what a test is judged on)
+        $stats = (new StatsService())->getSummaryStats($plugin->tests->getTestById((int) $test->id));
+        $this->assertSame([Goal::JUDGE_RATE, 'variant', null], [
+            $stats['judgedOn'], $stats['winner'], $stats['doubt'],
+        ]);
     }
 
     public function testTestsWithoutAPurchasesGoalHaveNoRevenue(): void
@@ -523,14 +649,23 @@ class RevenueStatsIntegrationTest extends Unit
      * One order per buyer, each with this revenue
      *
      * @param float[] $amounts
+     * @param string $at When they came
+     * @param int $missed How many of them were missed then
      */
-    private function buyers(Test $test, string $variant, array $amounts, ?string $device = null): void
-    {
+    private function buyers(
+        Test $test,
+        string $variant,
+        array $amounts,
+        ?string $device = null,
+        string $at = 'now',
+        int $missed = 0,
+    ): void {
         $now = Db::prepareDateForDb(new DateTime());
+        $visitors = StoredResults::visitors($test, $variant, count($amounts), new DateTime($at), $missed);
         $rows = [];
-        foreach ($amounts as $amount) {
+        foreach ($amounts as $i => $amount) {
             $rows[] = [
-                $test->id, null, StringHelper::UUID(), $variant, 'USD', $now, $amount, $amount, 0, 0, false, true,
+                $test->id, null, $visitors[$i], $variant, 'USD', $now, $amount, $amount, 0, 0, false, true,
                 $device, $now, $now, StringHelper::UUID(),
             ];
         }

@@ -7,6 +7,8 @@ namespace livehand\abtestcraft\tests\integration;
 use Codeception\Test\Unit;
 use Craft;
 use craft\db\Query;
+use craft\helpers\DateTimeHelper;
+use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
@@ -19,6 +21,8 @@ use livehand\abtestcraft\services\TrackingService;
 use livehand\abtestcraft\ABTestCraft;
 use DateTime;
 use livehand\abtestcraft\tests\Support\TestVariants;
+use yii\queue\ExecEvent;
+use yii\queue\Queue;
 
 /**
  * Integration tests for TrackingService
@@ -542,6 +546,119 @@ class TrackingServiceIntegrationTest extends Unit
             Craft::$app->getCache()->delete($key);
             $plugin->set('rules', $rulesBefore);
         }
+    }
+
+    /**
+     * Their browser put them in the test, on a copy of the page from Cloudflare, and its report hasn't arrived: what
+     * they do counts by their cookies. Not in a test that's over, nor in a queue job, which is about somebody else.
+     */
+    public function testWhoeverOnlyTheirCookiesKnowOfCountsInTheirOwnRequest(): void
+    {
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $this->createTestRecord()->id);
+        $over = clone $test;
+        $over->status = Test::STATUS_COMPLETED;
+        [$cookie, $value] = ABTestCraft::getInstance()->assignment->cookieOf($test, 'variant');
+        $_COOKIE = ['_abtestcraft_vid' => StringHelper::UUID(), $cookie => $value] + $_COOKIE;
+        $buy = fn(Test $test): bool => $this->service->recordConversion($test, Goal::TYPE_CUSTOM);
+        $visitors = static fn(): int => (int) VisitorRecord::find()->where(['testId' => $test->id])->count();
+        $queue = Craft::$app->getQueue();
+        $job = new ExecEvent(['id' => 'r57', 'ttr' => 300, 'attempt' => 1]);
+        try {
+            $this->assertSame([false, 0], [$buy($over), $visitors()]);
+            $queue->trigger(Queue::EVENT_BEFORE_EXEC, $job);
+            $this->assertSame([false, 0], [$buy($test), $visitors()]);
+            $queue->trigger(Queue::EVENT_AFTER_EXEC, $job);
+            $this->assertSame([true, 1], [$buy($test), $visitors()]);
+        } finally {
+            unset($_COOKIE['_abtestcraft_vid'], $_COOKIE[$cookie]);
+        }
+    }
+
+    /**
+     * They're only known of once they come back or reach a goal. The traffic split there was when they came gave them
+     * their version, so that's when they joined. (The results go by it: ConvertedVisitors.)
+     *
+     * @dataProvider timesTheyCame
+     */
+    public function testWhoeverWasMissedJoinedWhenTheyCame(string $says, string $is): void
+    {
+        $record = $this->createTestRecord();
+        $record->startedAt = Db::prepareDateForDb(new DateTime('-5 days'));
+        $record->save(false);
+        $plugin = ABTestCraft::getInstance();
+        $test = $plugin->tests->getTestById((int) $record->id);
+        [$cookie, $value] = $plugin->assignment->cookieOf($test, 'variant');
+        $value = preg_replace('/\d{10}$/D', (string) (new DateTime($says))->getTimestamp(), $value);
+        $sent = ['_abtestcraft_vid' => StringHelper::UUID(), $cookie => $value];
+        $_COOKIE = $sent + $_COOKIE;
+        try {
+            $this->assertTrue($this->service->recordConversion($test, Goal::TYPE_CUSTOM));
+            $joined = DateTimeHelper::toDateTime($plugin->assignment->findVisitor($test)?->dateCreated);
+            $this->assertEqualsWithDelta((new DateTime($is))->getTimestamp(), $joined?->getTimestamp(), 5);
+        } finally {
+            $_COOKIE = array_diff_key($_COOKIE, $sent);
+        }
+    }
+
+    public static function timesTheyCame(): array
+    {
+        return [
+            'three days ago' => ['-3 days', '-3 days'],
+            // Anyone can write what they like into a cookie
+            'before the test began' => ['-9 days', '-5 days'],
+            'tomorrow' => ['+1 day', 'now'],
+        ];
+    }
+
+    /** If they can't be counted either (R16-L2), nobody was missed yet: that's said when they are */
+    public function testWhoeverCantBeCountedYetIsMissedOnce(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $plugin->tests->getTestById((int) $this->createTestRecord()->id);
+        [$cookie, $value] = $plugin->assignment->cookieOf($test, 'variant');
+        // (Anybody can send a cookie that arrives as a list)
+        $sent = ['_abtestcraft_vid' => StringHelper::UUID(), $cookie => $value, '_abtestcraft_1_list' => ['a.b.1']];
+        $counts = static function () use ($plugin, $test, $sent): array {
+            $tests = $plugin->assignment->findTests($sent['_abtestcraft_vid']);
+            $stats = $plugin->stats->getSummaryStats($test);
+
+            return [count($tests), $stats['visitors']['variant'], $stats['missedVisitors']['variant']];
+        };
+        $tracking = $plugin->tracking;
+        $_COOKIE = $sent + $_COOKIE;
+        try {
+            $plugin->set('tracking', new class extends TrackingService {
+                public function recordNewVisitor(Test $test, string $variant): bool
+                {
+                    return false;
+                }
+            });
+            $this->assertSame([0, 0, 0], $counts());
+            $plugin->set('tracking', $tracking);
+            $this->assertSame([1, 1, 1], $counts());
+            $this->assertSame([1, 1, 1], $counts());
+        } finally {
+            $plugin->set('tracking', $tracking);
+            $_COOKIE = array_diff_key($_COOKIE, $sent);
+        }
+    }
+
+    /** ... however often that's said, and no longer once their report has come after all */
+    public function testAMissedVisitorIsNotedOnce(): void
+    {
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $this->createTestRecord()->id);
+        $missed = static fn(): int => (int) DailyStatsRecord::findOne([
+            'testId' => $test->id, 'variant' => 'variant', 'goalType' => TrackingService::MISSED,
+        ])->visitors;
+        [$one, $another] = [StringHelper::UUID(), StringHelper::UUID()];
+        foreach ([$one, $another, $one] as $visitorId) {
+            $this->service->recordMissedVisitor($test, 'variant', $visitorId);
+        }
+        $this->assertSame(2, $missed());
+        foreach ([$one, $one] as $visitorId) {
+            $this->service->forgetMissedVisitor($test, 'variant', $visitorId);
+        }
+        $this->assertSame(1, $missed());
     }
 
     /**

@@ -1,9 +1,13 @@
 {# The short views need the reason to check a result even before the planned sample. #}
 {% macro resultWarning(stats) %}
-    {%- if stats.srm.detected ?? false -%}
+    {%- if stats.lacksVisitors ?? null -%}
+        Some visitors may be missing. Check the results before acting.
+    {%- elseif stats.srm.detected ?? false -%}
         Visitors aren't split as configured. Check the results before acting.
     {%- elseif (stats.doubt.reason ?? null) == 'missingGoal' -%}
         One version has no conversions for a goal. Check the results before acting.
+    {%- elseif (stats.doubt.reason ?? null) == 'splitChanged' -%}
+        The traffic split was changed. Check the results before acting.
     {%- endif -%}
 {% endmacro %}
 

@@ -113,6 +113,47 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
         $this->assertSame('nobody', $this->extra($response));
     }
 
+    /**
+     * A CDN can send a secret with every request, that the site's server lets nobody in without. It looks like an ID of
+     * the visitor's, and with only one from each visitor no page would ever be ready.
+     */
+    public function testWhatEveryRequestHasTheSameSetsNoVisitorApart(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage('<p id="extra">{{ craft.app.request.headers.get("X-Origin-Verify") ?? "none" }}</p>');
+        $secret = md5('of the CDN');
+        $through = ["X-Origin-Verify: $secret"];
+        foreach ([1, 2, 3] as $who) {
+            $this->assertSame($secret, $this->extra($this->visit($who, headers: $through)));
+        }
+        $this->makeReady(headers: $through);
+        $response = $this->visit(4, headers: $through);
+        $this->assertTrue(self::isReady($response));
+        $this->assertSame($secret, $this->extra($response));
+
+        // Someone with none, or with another, never gets a page made with this one
+        foreach ([5 => 'none', 6 => md5('of someone else')] as $who => $other) {
+            $response = $this->visit($who, headers: $other === 'none' ? [] : ["X-Origin-Verify: $other"]);
+            $this->assertFalse(self::isReady($response));
+            $this->assertSame($other, $this->extra($response));
+        }
+    }
+
+    public function testAnIdOfEachVisitorsOwnInAHeaderGivesThemTheirOwnPage(): void
+    {
+        $this->keepReady();
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage('<p id="extra">{{ craft.app.request.headers.get("X-Customer") }}</p>');
+        foreach (range(1, 15) as $who) {
+            $this->later($who === 8 ? 61 : 0);
+            $id = md5((string) ($who % 13));
+            $response = $this->visit($who, headers: ["X-Customer: $id"]);
+            $this->assertFalse(self::isReady($response));
+            $this->assertSame($id, $this->extra($response));
+        }
+    }
+
     // ========================================
     // Pages that aren't just shown
     // ========================================
@@ -362,6 +403,9 @@ final class ReadyPagesVisitsIntegrationTest extends Unit
             'a cache that keeps nothing' => ['Craft::$app->set("cache", new \yii\caching\DummyCache());'],
             'code that knows the visitor\'s IP address' => [
                 '$isOffice = ($_SERVER["REMOTE_ADDR"] ?? "") === "203.0.113.7";',
+            ],
+            'a setting of its own that depends on it' => [
+                '$office = ["remoteIp" => Craft::$app->getRequest()->getUserIP() === "203.0.113.7"];',
             ],
             'code that tells another server' => [
                 'if (false) { curl_exec(curl_init("https://stats.example.com/hit")); }',

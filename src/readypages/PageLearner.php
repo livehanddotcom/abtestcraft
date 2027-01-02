@@ -7,6 +7,10 @@ namespace livehand\abtestcraft\readypages;
 use Craft;
 use craft\elements\GlobalSet;
 use livehand\abtestcraft\ABTestCraft;
+use livehand\abtestcraft\cloudflare\JoinScript;
+use livehand\abtestcraft\cloudflare\Mark;
+use livehand\abtestcraft\cloudflare\Names;
+use livehand\abtestcraft\cloudflare\PagePolicy;
 use livehand\abtestcraft\helpers\EarlyEnd;
 use livehand\abtestcraft\helpers\LockWait;
 use livehand\abtestcraft\helpers\ShoppingCart;
@@ -108,7 +112,19 @@ final class PageLearner
         LockWait::bounded(fn() => $this->store->change($label, fn(KnownVersion $known): bool => $this->add(
             $known,
             $label,
-            ['html' => $page['html'], 'values' => $page['values'], 'headers' => $headers, 'isChanged' => $isChanged],
+            [
+                'html' => $page['html'],
+                'values' => $page['values'],
+                'headers' => $headers,
+                'isChanged' => $isChanged,
+                'mark' => Mark::placeIn($page['html']),
+                'join' => JoinScript::placeIn($page['html']),
+                'isBlocked' => !PagePolicy::allowsReports(
+                    $page['html'],
+                    $this->watch->after?->policies(isEnforced: true) ?? [],
+                    $this->view->address,
+                ),
+            ],
             $same,
             $made,
             $tags,
@@ -117,7 +133,10 @@ final class PageLearner
     }
 
     /**
-     * @param array<string, mixed> $page To store
+     * @param array{
+     *     html: string, headers: array<string, string[]>, values: list<mixed>, isChanged: bool, mark: int|null,
+     *     join: int|null, isBlocked: bool
+     * } $page To store
      * @param string $same What to compare it by
      * @param Fingerprint $made The same, in short
      * @param string[] $tags
@@ -148,7 +167,9 @@ final class PageLearner
                 $hasChanged = true;
             }
         }
-        $isRunning = RunningCode::ofThisServer()->isOf($files->all, $this->watch->askedSince);
+        // (The packages' too: what they ask is found by reading them, and the old code can have asked something else)
+        $ran = [...$files->all, ...UsedFiles::ofPackages()];
+        $isRunning = RunningCode::ofThisServer()->isOf($ran, $this->watch->askedSince);
         if ($isRunning !== true) {
             $isNews = $isRunning === false && ($known->notes['problem'] ?? null) !== 'code';
             if ($isNews) {
@@ -185,7 +206,8 @@ final class PageLearner
                 // It shows what was there before that
                 return true;
             }
-            $seen = $known->seen->keepUntil($place, $end, $this->now);
+            $name = Names::ofPage($this->view->address, $this->view->testId, $label, $page, $this->view->salt);
+            $seen = $known->seen->keepUntil($place, $end, $this->now, $name);
             if (!$this->store->keep($label, $place, $page, $seen, $this->now)) {
                 $known->seen->pause('cache', $this->now);
             }
@@ -203,13 +225,13 @@ final class PageLearner
     /** @return string[] What the page asked about its visitor, apart from what the site says no page depends on */
     private function asked(UsedFiles $files): array
     {
-        $questions = $this->watch->questions;
+        $questions = AskingCode::withIp([...$this->watch->asked, ...$files->questions(
+            $this->watch->questions->filesBefore(),
+            $this->watch->cartAskedForIp ? null : $this->view->filesBeforeIp,
+        )]);
         $name = static fn(string $question): string => explode(' ', $question, 2)[1] ?? $question;
 
-        return array_filter(
-            [...$this->watch->asked, ...$files->questions($questions->filesBefore())],
-            fn(string $question) => !$this->view->isHarmless($name($question)),
-        );
+        return array_filter($questions, fn(string $question) => !$this->view->isHarmless($name($question)));
     }
 
     private function refuse(string $label, string $why): void
