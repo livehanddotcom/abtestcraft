@@ -10,6 +10,8 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
 /** The numbers of each version's visitors at 50/50 */
 const NUMBERS = { control: [0, 1], variant: [2, 3] };
 const AD = '?utm_source=mail&utm_campaign=spring';
+/** Its script says when the copy was made, in the cookie it sets (AssignmentService::cookieOf()) */
+const timeless = html => html.replace(/(\.[0-9a-f]{12}\.)\d{10}"/, '$1<time>"');
 let site;
 
 test.before(async () => {
@@ -56,7 +58,7 @@ test('each number has its version\'s copy, and their browser puts them in the te
       assert.deepEqual([page.setCookies, visitor.jar.size], [[], 0]);
       assert.equal(page.headers.get('cache-control'), 'private, no-cache');
       assert.equal(page.headers.get('cloudflare-cdn-cache-control'), null);
-      assert.equal(bodies[version] ??= page.html, page.html, 'the same for both');
+      assert.equal(bodies[version] ??= timeless(page.html), timeless(page.html), 'the same for both');
       assert.deepEqual(await added(before), { control: [0, 0], variant: [0, 0] }, 'the server hasn\'t heard of them');
 
       assert.equal((await visitor.join(page)).success, true);
@@ -113,7 +115,7 @@ test('visitors from an ad get the copy once it\'s known to be the same page, and
   const visitor = newcomer();
   const page = await visitor.open(path + AD);
   assert.ok(page.isCopy, page.cache);
-  assert.equal(page.html, plain.html);
+  assert.equal(timeless(page.html), timeless(plain.html));
   const { log } = await zone();
   assert.equal(log.at(-2).asked, '__abtc=ra2');
   assert.deepEqual(log.at(-2).headers['x-abtestcraft-query'], AD);
