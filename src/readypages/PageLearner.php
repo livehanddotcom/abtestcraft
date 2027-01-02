@@ -167,7 +167,9 @@ final class PageLearner
                 $hasChanged = true;
             }
         }
-        $isRunning = RunningCode::ofThisServer()->isOf($files->all, $this->watch->askedSince);
+        // (The packages' too: what they ask is found by reading them, and the old code can have asked something else)
+        $ran = [...$files->all, ...UsedFiles::ofPackages()];
+        $isRunning = RunningCode::ofThisServer()->isOf($ran, $this->watch->askedSince);
         if ($isRunning !== true) {
             $isNews = $isRunning === false && ($known->notes['problem'] ?? null) !== 'code';
             if ($isNews) {

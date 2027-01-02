@@ -71,6 +71,19 @@ class RunningCodeTest extends Unit
         $this->assertFalse((new RunningCode(null, $startedAt))->isOf([$this->template, $this->code], $since));
     }
 
+    public function testCodeThatIsntThereAnyMoreRanAsItWasBefore(): void
+    {
+        $since = filectime($this->code) + 9000.0;
+        $startedAt = (int) $since - 100;
+        foreach ([[null, $startedAt, false], [null, null, false], [2, $startedAt, null], [0, null, null]] as $server) {
+            [$looksEvery, $started, $expected] = $server;
+            $running = new RunningCode($looksEvery, $started);
+            $this->assertSame($expected, $running->isOf(['/gone/Geo.php', $this->code], $since), json_encode($server));
+            // (A site needn't have all the folders it could have)
+            $this->assertTrue($running->isOf([$this->code, '/gone/translations'], $since), json_encode($server));
+        }
+    }
+
     public function testTheTimeACopyBroughtAlongDoesntCount(): void
     {
         touch($this->code, strtotime('2020-01-01'));

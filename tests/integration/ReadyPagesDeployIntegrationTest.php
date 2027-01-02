@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace livehand\abtestcraft\tests\integration;
 
 use Codeception\Test\Unit;
+use Craft;
+use livehand\abtestcraft\tests\Support\GeoPlugin;
 use livehand\abtestcraft\tests\Support\ReadyVisits;
 
 /**
@@ -13,6 +15,7 @@ use livehand\abtestcraft\tests\Support\ReadyVisits;
  */
 final class ReadyPagesDeployIntegrationTest extends Unit
 {
+    use GeoPlugin;
     use ReadyVisits {
         _before as private openSite;
         _after as private leaveReadySite;
@@ -39,6 +42,7 @@ final class ReadyPagesDeployIntegrationTest extends Unit
     protected function _after(): void
     {
         $this->stopServer();
+        $this->removeGeoPlugin();
         $this->leaveReadySite();
     }
 
@@ -97,6 +101,33 @@ final class ReadyPagesDeployIntegrationTest extends Unit
         $this->assertSeen('always', false, 7, ['club' => 'yes']);
     }
 
+    /**
+     * A plugin's file is another, and Composer's list of packages isn't (a patch, a folder that's copied again): what
+     * the new file asks says nothing about the pages that the old code still makes
+     */
+    public function testNobodyGetsThePageOfAnotherCountryFromAPluginsOldCode(): void
+    {
+        $geo = $this->geoPlugin('$_SERVER["HTTP_X_FORWARDED_FOR"]');
+        $this->keepReady(code: $geo . 'Craft::$app->params["geo"] = new \\abtestcraft\\tests\\Geo();');
+        $this->createTest(['trafficSplit' => 100]);
+        $this->addToPage('<p id="extra">{{ craft.app.params.geo.getCountry() }}</p>');
+        $this->startServer(['opcache.validate_timestamps=0']);
+        $this->assertSeen('France', false, 1);
+
+        $this->waitASecond();
+        $file = glob(self::PACKAGE . '/*/src/Geo.php')[0];
+        file_put_contents($file, preg_replace('/return .*;/', 'return "Europe";', file_get_contents($file), -1, $count));
+        $this->assertSame(1, $count);
+        // (What's known of the page would be there still, and with it that somebody asked)
+        Craft::$app->getCache()->flush();
+        $this->seeForMinutes('France', [2, 3, 4, 5, 6, 7]);
+        $this->assertSeen('Germany', false, 50);
+
+        $this->startServer(['opcache.validate_timestamps=0']);
+        $this->seeForMinutes('Europe', [10, 11, 12, 13]);
+        $this->assertSeen('Europe', true, 51);
+    }
+
     /** The page shows something the site's own code says */
     private function showHours(string $hours): void
     {
@@ -107,11 +138,32 @@ final class ReadyPagesDeployIntegrationTest extends Unit
 
     private function deploy(string $old, string $new): void
     {
-        // (A file's time is in whole seconds)
-        usleep((int) max(0, 1_000_000 * (floor($this->startedAt) + 1.01 - microtime(true))));
+        $this->waitASecond();
         $code = file_get_contents((string) $this->configFile);
         file_put_contents((string) $this->configFile, str_replace($old, $new, $code, $count));
         $this->assertSame(1, $count);
+    }
+
+    /**
+     * Visitors, a minute apart, who all get the page made for them
+     *
+     * @param int[] $visitors
+     */
+    private function seeForMinutes(string $text, array $visitors): void
+    {
+        foreach ($visitors as $i => $who) {
+            $this->assertSeen($text, false, $who);
+            $this->later(61);
+            // (With the cache just emptied, it can be told from the first one on when things on the page last changed,
+            // give or take two seconds)
+            sleep($i === 0 ? 3 : 0);
+        }
+    }
+
+    /** A file's time is in whole seconds: what's changed after this has a later one than PHP's start */
+    private function waitASecond(): void
+    {
+        usleep((int) max(0, 1_000_000 * (floor($this->startedAt) + 1.01 - microtime(true))));
     }
 
     /** @param array<string, string> $cookies */

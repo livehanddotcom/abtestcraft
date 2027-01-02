@@ -79,6 +79,12 @@ final class UsedFiles
         return new self(array_values(array_unique([...$files->all, ...$named])), $files->code);
     }
 
+    /** @return string[] The packages' files and templates that this request used and that can ask something for a page */
+    public static function ofPackages(): array
+    {
+        return array_values(AskingCode::packageFiles(self::thatRan()));
+    }
+
     /** Whether the site's own code that ran so far can start PHP's row of chance numbers itself */
     public static function startChance(): bool
     {
@@ -151,7 +157,7 @@ final class UsedFiles
      */
     public function questions(array $filesBefore, ?array $filesBeforeIp): array
     {
-        $used = [...get_included_files(), ...(self::loadedTemplates() ?? [])];
+        $used = self::thatRan();
         $asked = [...AskingCode::inPackages($used), ...AskingCode::aboutIp($filesBeforeIp ?? $used)];
         foreach ($this->code() as $file => $code) {
             $parameters = array_map(static fn(string $name) => "parameter $name", KnownNames::parametersIn($code));
@@ -250,6 +256,12 @@ final class UsedFiles
         }
 
         return array_slice($folders, 0, self::MAX_FOLDERS);
+    }
+
+    /** @return string[] All PHP files and templates that this request used */
+    private static function thatRan(): array
+    {
+        return [...get_included_files(), ...(self::loadedTemplates() ?? [])];
     }
 
     /** @return string[] The PHP files that ran: modules, config, translations */
