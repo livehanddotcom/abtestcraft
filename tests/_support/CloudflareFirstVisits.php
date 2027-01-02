@@ -150,6 +150,20 @@ trait CloudflareFirstVisits
         $this->assertSame($isCountedHere, $this->abtestcraftCookies($page) !== []);
     }
 
+    /**
+     * A copy's HTML without the second it was made in, which the cookie in its script says
+     * (AssignmentService::cookieOf()). So two copies can be compared that weren't made in the same one.
+     *
+     * @param array<string, mixed> $copy
+     */
+    private function timeless(array $copy): string
+    {
+        $html = preg_replace('/(\.[0-9a-f]{12}\.)\d{10}(?=")/', '$1', $copy['body'], count: $count);
+        $this->assertSame(1, $count);
+
+        return $html;
+    }
+
     /** @param array<string, mixed> $page */
     private static function isCopy(array $page): bool
     {

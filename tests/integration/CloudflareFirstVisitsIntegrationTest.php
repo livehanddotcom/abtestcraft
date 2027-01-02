@@ -59,7 +59,7 @@ final class CloudflareFirstVisitsIntegrationTest extends Unit
                     $this->assertIsCopy($copy, $version);
                     $this->assertSame('copy', $copy['headers']['x-abtestcraft-page']);
                     $this->assertSame('private, no-cache', $copy['headers']['cache-control'], 'Browsers ask each time');
-                    $bodies[$version][] = $copy['body'];
+                    $bodies[$version][] = $this->timeless($copy);
                 }
             }
             $this->assertCount(1, array_unique($bodies[$version]), 'The same, whoever asks for it');
@@ -81,7 +81,7 @@ final class CloudflareFirstVisitsIntegrationTest extends Unit
         $ahead = ['Sec-Purpose: prefetch;anonymous-client-ip'];
         $copy = $this->open(1, 2, headers: $ahead);
         $this->assertIsCopy($copy);
-        $this->assertSame($this->open(2, 2)['body'], $copy['body']);
+        $this->assertSame($this->timeless($this->open(2, 2)), $this->timeless($copy));
 
         $refused = ['a bot' => $this->open(1, 2, browser: 'HeadlessChrome/126.0', headers: $ahead)];
         $this->check(Probe::PASSED, Probe::NOT_LISTED);
@@ -127,7 +127,8 @@ final class CloudflareFirstVisitsIntegrationTest extends Unit
         $copy = $this->open(3, 2, self::AD);
         $this->assertIsCopy($copy);
         $this->assertIsCopy($this->open(4, 0, self::AD), 'control');
-        $this->assertSame($copy['body'], $this->open(5, 3, 'gclid=abc123')['body'], 'Whichever ad it was');
+        $other = $this->open(5, 3, 'gclid=abc123');
+        $this->assertSame($this->timeless($copy), $this->timeless($other), 'Whichever ad it was');
         $answer = $this->join($copy, self::AD);
         $visitor = VisitorRecord::findOne(['visitorId' => $answer['cookies']['_abtestcraft_vid']]);
         $this->assertSame(
