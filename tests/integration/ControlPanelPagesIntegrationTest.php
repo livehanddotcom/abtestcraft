@@ -672,8 +672,8 @@ class ControlPanelPagesIntegrationTest extends Unit
 
         $now = $text();
         $this->assertStringContainsString("don't act on this result yet. The traffic split was changed on ", $now);
-        $this->assertStringContainsString("the result isn't the same. Let the test run on until it is.", $now);
-        $this->assertStringContainsString("the result isn't the same. Until it is, a winner chosen now may be the wrong one.", $now);
+        $this->assertStringContainsString("doesn't confirm the result. Let the test run on until it does, or start a new one.", $now);
+        $this->assertStringContainsString("doesn't confirm the result. Until it does, a winner chosen now may be the wrong one.", $now);
         $this->assertStringNotContainsString('safe to act on', $now);
         $this->assertStringContainsString("This test's groups aren't compared. The traffic split was changed, so", $now);
         $this->assertStringContainsString('Mobile 20,000 / 20,000 10% 12.5% +25% Not compared', $now);
@@ -707,7 +707,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         $now = $text($this->results($test));
         $this->assertStringContainsString('No significant difference', $now);
         $this->assertStringContainsString("Don't rely on this result yet. The traffic split was changed on ", $now);
-        $this->assertStringContainsString("the result isn't the same. Let the test run on until it is.", $now);
+        $this->assertStringContainsString("doesn't confirm the result. Let the test run on until it does, or start a new one.", $now);
         $this->assertStringNotContainsString('reasonable choice', $now);
         $list = $this->page('tests/index', ['status' => 'all']);
         Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);

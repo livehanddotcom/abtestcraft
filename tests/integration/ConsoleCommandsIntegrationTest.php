@@ -336,7 +336,7 @@ class ConsoleCommandsIntegrationTest extends Unit
 
         [, $output] = $this->craft('abtestcraft/tests/stats', (string) $test->id);
         $this->assertStringContainsString("Don't rely on these results yet. The traffic split was changed on", $output);
-        $this->assertStringContainsString("the result isn't the same. Let the test run on until it is.", $output);
+        $this->assertStringContainsString("doesn't confirm the result. Let the test run on until it does, or start a new one.", $output);
 
         $mobile = [Test::VARIANT_CONTROL => [20000, 2000], Test::VARIANT_VARIANT => [20000, 2500]];
         StoredResults::addGroup($test, 'device', 'mobile', $mobile);

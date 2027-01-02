@@ -1250,11 +1250,11 @@ class AgencyWorkflowIntegrationTest extends Unit
         // Its owner is told once, and that there's nothing to do but wait
         $plugin->rules->checkTest($after);
         $this->assertCount(2, $this->sentBodies);
-        $this->assertStringContainsString("the result isn't the same. Let the test run on until it is.", $this->sentBodies[1]);
+        $this->assertStringContainsString("doesn't confirm the result. Let the test run on until it does, or start a new one.", $this->sentBodies[1]);
         $this->assertStringContainsString("That hasn't been done, because of this: it will be once the result is clear.", $this->sentBodies[1]);
         $this->assertStringNotContainsString('says what to check', $this->sentBodies[1]);
         $summary = (string) $plugin->notifications->buildWeeklySummary();
-        $this->assertStringContainsString("the result isn't the same. Let the test run on until it is.", $summary);
+        $this->assertStringContainsString("doesn't confirm the result. Let the test run on until it does, or start a new one.", $summary);
 
         // Nothing changes any more once it has ended
         Db::update('{{%abtestcraft_tests}}', ['scheduledEndAt' => Db::prepareDateForDb(new DateTime('-1 minute'))], ['id' => $after->id]);
@@ -1262,7 +1262,7 @@ class AgencyWorkflowIntegrationTest extends Unit
         $ended = $plugin->tests->getTestById((int) $after->id);
         $this->assertSame([Test::STATUS_COMPLETED, null], [$ended->status, $ended->winnerVariant]);
         $this->assertStringContainsString("No winner was recorded, as the result can't be trusted", $this->sentBodies[2] ?? '');
-        $this->assertStringContainsString("compared separately, the result isn't the same.\n", $this->sentBodies[2]);
+        $this->assertStringContainsString("the change separately doesn't confirm the result.\n", $this->sentBodies[2]);
     }
 
     /**

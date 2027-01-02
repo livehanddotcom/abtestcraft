@@ -389,7 +389,7 @@
                     {% endif %}
 
                     {# Ending before the planned sample and minimum days: say so where the test is ended #}
-                    {% set endEarlyWarning = (stats.unevenGoalSince ?? null) ? 'These results can\'t be trusted: a goal was added or changed and the traffic split changed during the test.' : (doubt ? doubt.text ~ (doubt.reason == 'splitChanged' ? ' Until it is' : ' Until that\'s explained') ~ ', a winner chosen now may be the wrong one.' : (not (stats.verdictReady ?? false) ? (
+                    {% set endEarlyWarning = (stats.unevenGoalSince ?? null) ? 'These results can\'t be trusted: a goal was added or changed and the traffic split changed during the test.' : (doubt ? doubt.text ~ (doubt.reason == 'splitChanged' ? ' Until it does' : ' Until that\'s explained') ~ ', a winner chosen now may be the wrong one.' : (not (stats.verdictReady ?? false) ? (
                         'This test hasn\'t reached '
                         ~ (missesBuyers ? 'at least ' ~ rev.minBuyers ~ ' buyers in each version' : not stats.sampleReached ? (stats.waitingForBaseline ?? false) ? 'its planned sample (the original has no conversions)' : 'its planned sample (' ~ stats.progressPercent ~ '% of ' ~ stats.sampleSizeNeeded|number_format ~ ' visitors per version)' : '')
                         ~ (not stats.sampleReached and not stats.durationReached ? ' or ' : '')

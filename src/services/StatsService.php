@@ -1485,9 +1485,9 @@ class StatsService extends Component
             return ['reason' => 'splitChanged', 'text' => 'The traffic split was changed'
                 . ($changedAt !== null ? ' on ' . SiteTime::at($changedAt)->format('M j') : '') . ', so one version '
                 . "has more of the latest visitors. They've had less time to convert, and can be different people from "
-                . 'the first ones. With the visitors from before and after the change compared separately, the result '
-                . "isn't the same.",
-                'advice' => 'Let the test run on until it is.'];
+                . "the first ones. Comparing the visitors from before and after the change separately doesn't confirm "
+                . 'the result.',
+                'advice' => 'Let the test run on until it does, or start a new one.'];
         }
 
         return null;
