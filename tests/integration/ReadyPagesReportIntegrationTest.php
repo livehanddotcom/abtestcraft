@@ -102,6 +102,8 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->assertMatchesRegularExpression('/\n- Cloudflare is connected since [\d :-]+ UTC\. Not checked/', $hidden);
         $this->assertStringContainsString(sprintf(self::COUNTED, 0, 0), $this->cloudflaresPart());
 
+        // (One more than are needed, in case the cache is new: see makeReady())
+        $this->visit(100);
         $this->visit(101);
         $none = "\n  - Cloudflare has no copies, because of Variant: ";
         $this->assertStringContainsString("{$none}no page is ready that visitors in three", $this->getHelp());
@@ -216,7 +218,8 @@ final class ReadyPagesReportIntegrationTest extends Unit
         $this->createTest(['trafficSplit' => 100]);
         Connection::begin(Address::host($this->baseUrl));
         $this->check();
-        foreach ([101, 102, 103] as $i => $who) {
+        // (One more than are needed, in case the cache is new: see makeReady())
+        foreach ([100, 101, 102, 103] as $i => $who) {
             $this->later($i === 2 ? 61 : 0);
             $this->visit($who);
         }
