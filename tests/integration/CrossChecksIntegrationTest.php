@@ -354,14 +354,14 @@ class CrossChecksIntegrationTest extends Unit
      * @dataProvider testsWhoseSplitWasChanged
      * @param array<string, array{int[], int[]}> $days The original and the variant on some days. (The split was
      *     changed at noon six days ago.)
-     * @param bool|null $holds Whether the result holds by each split separately, null if that isn't asked
+     * @param bool $holds Whether the result holds by each split separately
      */
     public function testAWinnerHasToBeOneByEachSplitThereWas(
         int $before,
         int $since,
         array $days,
         string $winner,
-        ?bool $holds,
+        bool $holds,
     ): void {
         $test = $this->createTest();
         $test->getFirstVariant()->trafficShare = $before;
@@ -371,10 +371,10 @@ class CrossChecksIntegrationTest extends Unit
         $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
 
         $this->assertSame([$winner, null], [$stats['winner'], $stats['lacksVisitors']]);
-        $this->assertSame($holds === null ? [] : ['split' => $holds], $stats['crossChecks']);
+        $this->assertSame(['split' => $holds], $stats['crossChecks']);
         $this->assertSame([], $stats['unconfirmed']);
-        $this->assertSame($holds === false ? 'splitChanged' : null, $stats['doubt']['reason'] ?? null);
-        if ($holds === false) {
+        $this->assertSame($holds ? null : 'splitChanged', $stats['doubt']['reason'] ?? null);
+        if (!$holds) {
             $day = (new DateTime('-6 days'))->format('M j');
             $this->assertStringContainsString("The traffic split was changed on $day, so", $stats['doubt']['text']);
         }
@@ -401,14 +401,15 @@ class CrossChecksIntegrationTest extends Unit
                 '-10 days' => [[4000, 480], [4000, 300]],
                 '-2 days' => [[9000, 720], [1000, 50]],
             ], 'control', true],
-            // 3.7% of the conversions, and 5.5%. By the split both are 95% sure, by the visitors 99.8%
-            'hardly anybody came before' => [50, 20, [
+            // By the split it's 95% sure, by the visitors 99.8%
+            'a few came before' => [50, 20, [
                 '-10 days' => [[300, 30], [300, 30]],
                 '-2 days' => [[12000, 1200], [2800, 340]],
-            ], 'variant', null],
-            'a few came before' => [50, 20, [
-                '-10 days' => [[450, 45], [450, 45]],
-                '-2 days' => [[12000, 1200], [2800, 340]],
+            ], 'variant', false],
+            // 1% of the conversions are theirs. The same in both versions, but the variant seems to do 15% better
+            'hardly any of the first ones converted, and most of them got the original' => [10, 50, [
+                '-10 days' => [[1800, 18], [200, 2]],
+                '-2 days' => [[9000, 900], [9000, 900]],
             ], 'variant', false],
             // It was changed at noon. By the day's average share, 62.5%, they'd be as many as expected
             'on the day it was changed, each came by the one there was' => [50, 75, [
@@ -475,17 +476,13 @@ class CrossChecksIntegrationTest extends Unit
         ];
     }
 
-    /**
-     * Once the reason for a comparison has faded, a winner that was called because of it is one still: so it's asked
-     * from then on
-     */
-    public function testOnceAskedItStaysAsked(): void
+    /** It's judged by looks of its own: once the first one is over, a winner needs more there, too */
+    public function testItHasToBeOneByEachSplitAtEachLook(): void
     {
-        $plugin = ABTestCraft::getInstance();
         $test = $this->createTest();
         StoredResults::changeSplit($test, 20, '-6 days');
-        $result = function () use ($plugin, $test): array {
-            $stats = $plugin->stats->getSummaryStats($test);
+        $result = function () use ($test): array {
+            $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
 
             return [$stats['winner'], $stats['doubt']['reason'] ?? null];
         };
@@ -494,16 +491,12 @@ class CrossChecksIntegrationTest extends Unit
             '-2 days' => [[12000, 1200], [2800, 340]],
         ]);
         $this->assertSame([self::VARIANT, 'splitChanged'], $result());
-        // 1.7% of the conversions are from before now. 99.8% by the split, which a first look would take
+        // 99.8% by the split, which a first look would take
         $this->addResults($test, ['-1 days' => [[28000, 2800], [7000, 775]]]);
         $this->assertSame([self::VARIANT, 'splitChanged'], $result());
         // Over 99.9%
         $this->addResults($test, ['now' => [[10000, 1000], [2500, 345]]]);
         $this->assertSame([self::VARIANT, null], $result());
-
-        // Without that first look nobody asks
-        $plugin->state->delete(StatsService::LOOKS_KEY . $test->id);
-        $this->assertSame([], $plugin->stats->getSummaryStats($test)['crossChecks']);
     }
 
     /**
@@ -653,13 +646,13 @@ class CrossChecksIntegrationTest extends Unit
     {
         $plugin = ABTestCraft::getInstance();
         $ended = [];
-        foreach (['before the update' => null, 'since' => false, 'without being looked at' => false] as $when => $holds) {
+        foreach (['before the update' => null, 'since' => false, 'before 1.10.0' => null] as $when => $holds) {
             $test = $this->createTest();
             StoredResults::changeSplit($test, 10, '-6 days');
             $this->addResults($test, [
                 '-10 days' => [[4000, 480], [4000, 480]], '-2 days' => [[9000, 720], [1000, 80]],
             ]);
-            if ($when !== 'without being looked at') {
+            if ($when !== 'before 1.10.0') {
                 $plugin->stats->getSummaryStats($test);
             }
             if ($when === 'before the update') {
@@ -674,6 +667,7 @@ class CrossChecksIntegrationTest extends Unit
                 [$stats['winner'], $stats['crossChecks']],
                 $when
             );
+            $this->assertSame($holds === null, $plugin->stats->getTestStats($test)['breakdownDoubt'] === null, $when);
             $ended[$when] = [$test, $stats];
         }
 
@@ -685,6 +679,38 @@ class CrossChecksIntegrationTest extends Unit
             $after = $plugin->stats->getSummaryStats($test);
             $keys = ['crossChecks' => 0, 'doubt' => 0, 'winner' => 0];
             $this->assertSame(array_intersect_key($before, $keys), array_intersect_key($after, $keys), $when);
+        }
+    }
+
+    /** Once it has ended it can still be judged on another goal: what cleanup kept doesn't tell of that one */
+    public function testWhatCleanupKeepsIsAboutTheGoalOfThen(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest();
+        $test->getFirstVariant()->trafficShare = 10;
+        StoredResults::changeSplit($test, 50, '-6 days');
+        foreach ([['-10 days', [9000, 1080], [1000, 120], 40], ['-2 days', [4000, 320], [4000, 320], 170]] as $day) {
+            [$at, $original, $variant, $more] = $day;
+            StoredResults::add($test, self::CONTROL, $original, $at, Goal::TYPE_PHONE);
+            StoredResults::add($test, self::VARIANT, $variant, $at, Goal::TYPE_PHONE);
+            StoredResults::add($test, self::VARIANT, [0, $more], $at, Goal::TYPE_EMAIL);
+        }
+        $this->assertSame(['split' => true], $plugin->stats->getSummaryStats($test)['crossChecks']);
+        TestRecord::updateAll(['status' => Test::STATUS_COMPLETED], ['id' => $test->id]);
+        $test = $plugin->tests->getTestById((int) $test->id);
+
+        foreach (['', 'after cleanup'] as $when) {
+            if ($when !== '') {
+                $plugin->stats->rememberCrossChecks($test);
+                Db::delete('{{%abtestcraft_visitors}}', ['testId' => $test->id]);
+                Db::delete('{{%abtestcraft_visitor_goals}}', ['testId' => $test->id]);
+            }
+            foreach ([null => [self::VARIANT, true], Goal::TYPE_PHONE => [self::CONTROL, false]] as $goal => [$winner, $holds]) {
+                $test->primaryGoalType = $goal ?: null;
+                $stats = $plugin->stats->getSummaryStats($test);
+                $this->assertSame([$winner, ['split' => $holds]], [$stats['winner'], $stats['crossChecks']], "$goal $when");
+            }
+            $test->primaryGoalType = null;
         }
     }
 
@@ -751,9 +777,9 @@ class CrossChecksIntegrationTest extends Unit
         return [
             'nothing was changed, and nobody missed' => [null, ['now' => [[4000, 400], [4000, 520]]], null],
             'the split was changed, and the variant wins all the same' => [[10, 50], $changed, 'The traffic split was changed'],
-            'it was, but hardly anybody came before' => [[50, 20], [
+            'it was, and hardly anybody came before' => [[50, 20], [
                 '-10 days' => [[300, 30], [300, 30]], '-2 days' => [[12000, 1200], [2800, 340]],
-            ], null],
+            ], 'The traffic split was changed'],
             'it was, and the test hasn\'t run for long enough' => [[10, 50], $changed, 'The traffic split was changed', 30],
             'some of the variant\'s visitors were missed' => [null, $missed, "Some of one version's visitors"],
             'some were, and the test hasn\'t run for long enough' => [null, $missed, "Some of one version's visitors", 30],
@@ -841,14 +867,17 @@ class CrossChecksIntegrationTest extends Unit
                 [[4000, 1600], [500, 170], [500, 200]], [[1340, 268], [1320, 200], [1320, 264]], false,
             ],
             'it does worse' => [[[4500, 1800], [500, 100]], [[1000, 200], [1000, 100]], true],
-            // (By the conversions alone it does worse by 7%. But so few came before that its own numbers can be trusted)
-            'nearly all came since' => [[[90, 18], [10, 2]], [[5000, 1500], [5600, 1400]], true],
+            // 2% of the conversions are theirs, but the variant seems to do 25% worse because of them
+            'hardly any of the first ones converted, and it got most of them' => [
+                [[200, 2], [1800, 18]], [[4000, 400], [4000, 400]], false, 90,
+            ],
         ];
-        foreach ($cases as $name => [$before, $since, $isWorse]) {
+        foreach ($cases as $name => $case) {
+            [$before, $since, $isWorse, $share] = $case + [3 => 10];
             $test = $this->createTest(count($before) - 1);
             $test->guardrail = ['enabled' => true, 'drop' => 10, 'confidence' => .95] + Test::GUARDRAIL_DEFAULTS;
             foreach ($test->getVariants() as $variant) {
-                $variant->trafficShare = 10;
+                $variant->trafficShare = $share;
             }
             $shares = array_fill_keys(array_slice(Variant::KEYS, 0, count($before) - 1), intdiv(100, count($before)));
             StoredResults::changeSplit($test, $shares, '-6 days');

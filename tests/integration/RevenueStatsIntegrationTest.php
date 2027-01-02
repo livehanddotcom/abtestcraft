@@ -130,6 +130,7 @@ class RevenueStatsIntegrationTest extends Unit
     /** After the traffic split was changed, more of the original's visitors are new, and haven't bought again yet */
     public function testAWinnerByRevenueHasToBeOneByEachSplitThereWas(): void
     {
+        $plugin = ABTestCraft::getInstance();
         foreach ([[60.0, 30.0, false], [75.0, 45.0, true]] as [$before, $since, $holds]) {
             $test = $this->createTest();
             StoredResults::changeSplit($test, 10, '-6 days');
@@ -145,10 +146,17 @@ class RevenueStatsIntegrationTest extends Unit
                 }
             }
 
-            $stats = ABTestCraft::getInstance()->stats->getTestStats($test);
+            $stats = $plugin->stats->getTestStats($test);
             $this->assertSame([Goal::JUDGE_REVENUE, 'variant'], [$stats['judgedOn'], $stats['winner']]);
             $this->assertSame(['split' => $holds], $stats['crossChecks']);
             $this->assertSame($holds ? null : 'splitChanged', $stats['doubt']['reason'] ?? null);
+
+            // Cleanup keeps that once it has ended
+            TestRecord::updateAll(['status' => Test::STATUS_COMPLETED], ['id' => $test->id]);
+            $test = $plugin->tests->getTestById((int) $test->id);
+            $plugin->stats->rememberCrossChecks($test);
+            Db::delete('{{%abtestcraft_visitors}}', ['testId' => $test->id]);
+            $this->assertSame(['split' => $holds], $plugin->stats->getSummaryStats($test)['crossChecks']);
         }
     }
 
@@ -332,6 +340,29 @@ class RevenueStatsIntegrationTest extends Unit
         $this->assertSame(1.0, $stats['conversionRates']['control']);
         $this->assertNotNull($stats['revenue']);
         $this->assertSame(1000.0, $stats['revenue']['versions']['variant']['revenue']);
+    }
+
+    /** Judged on the other one, a test has its first look at that. (By the rate it's 98.5% sure: too little later on) */
+    public function testRateAndRevenueAreTwoQuestions(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest();
+        $this->visitors($test, ['control' => 4000, 'variant' => 4000], ['control' => 2000, 'variant' => 2110]);
+        $this->buyers($test, 'control', array_fill(0, 2000, 50.0));
+        $this->buyers($test, 'variant', array_fill(0, 2110, 47.4));
+        $stats = $plugin->stats->getSummaryStats($test);
+        $this->assertSame([Goal::JUDGE_REVENUE, true, null], [
+            $stats['judgedOn'], $stats['verdictReady'], $stats['winner'],
+        ]);
+
+        $config = (string) json_encode(['judgeOn' => Goal::JUDGE_RATE]);
+        Db::update('{{%abtestcraft_goals}}', ['config' => $config], ['testId' => $test->id]);
+        $plugin->stats->invalidateStatsCache((int) $test->id);
+        // (For a minute each service keeps what a test is judged on)
+        $stats = (new StatsService())->getSummaryStats($plugin->tests->getTestById((int) $test->id));
+        $this->assertSame([Goal::JUDGE_RATE, 'variant', null], [
+            $stats['judgedOn'], $stats['winner'], $stats['doubt'],
+        ]);
     }
 
     public function testTestsWithoutAPurchasesGoalHaveNoRevenue(): void

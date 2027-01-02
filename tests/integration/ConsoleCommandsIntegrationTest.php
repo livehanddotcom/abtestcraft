@@ -354,14 +354,17 @@ class ConsoleCommandsIntegrationTest extends Unit
     /** That's worked out from the visitors it removes (StatsService::otherComparisons()) */
     public function testCleanupKeepsWhetherAResultIsInDoubt(): void
     {
-        $test = $this->createTest([
-            'status' => Test::STATUS_COMPLETED, 'startedAt' => '-60 days', 'endedAt' => '-35 days',
-        ]);
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest(['startedAt' => '-60 days']);
         $this->addResultsInDoubt($test);
-        $doubt = static function () use ($test): ?array {
-            ABTestCraft::getInstance()->stats->invalidateStatsCache((int) $test->id);
+        $plugin->stats->getSummaryStats($test);
+        $ended = ['status' => Test::STATUS_COMPLETED, 'endedAt' => Db::prepareDateForDb(new DateTime('-35 days'))];
+        Db::update('{{%abtestcraft_tests}}', $ended, ['id' => $test->id]);
+        $test = $plugin->tests->getTestById((int) $test->id);
+        $doubt = static function () use ($plugin, $test): ?array {
+            $plugin->stats->invalidateStatsCache((int) $test->id);
 
-            return ABTestCraft::getInstance()->stats->getSummaryStats($test)['doubt'];
+            return $plugin->stats->getSummaryStats($test)['doubt'];
         };
         $before = $doubt();
         $this->assertSame('splitChanged', $before['reason'] ?? null);

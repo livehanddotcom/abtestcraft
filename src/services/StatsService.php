@@ -488,7 +488,7 @@ class StatsService extends Component
         }
         $called = $past = [];
         // What the test is judged on: another goal is another question, judged afresh
-        $question = $primaryKey . ($judgeOnRevenue ? '|revenue' : '');
+        $question = self::questionOf($test, $judgeOnRevenue);
         $storedLooks ??= $test->id ? (string) ABTestCraft::getInstance()->state->get(self::LOOKS_KEY . $test->id) : '';
         $looks = self::readLooks($storedLooks, $question);
         // The planned sample follows the original's numbers, and can move past the visitors again just after a winner
@@ -593,9 +593,9 @@ class StatsService extends Component
                 }
             }
         }
-        if ($test->isCompleted() && ($others !== [] || ($verdictReady && $isJudgedOnce))) {
+        if ($test->isCompleted() && $others !== []) {
             // (Read last: cleanup writes it before it removes what these are worked out from)
-            [$crossChecks, $unconfirmed] = $this->keptCrossChecks($test) ?? [$crossChecks, $unconfirmed];
+            [$crossChecks, $unconfirmed] = $this->keptCrossChecks($test, $question) ?? [$crossChecks, $unconfirmed];
         }
         foreach ($unconfirmed as $key) {
             $comparisons[$key]['significant'] = false;
@@ -874,9 +874,11 @@ class StatsService extends Component
      *
      * - If visitors were missed more often in one version than in another: those who were counted when they came, and
      *   the conversions alone
-     * - If the traffic split was changed, and a good part of the converted visitors came before: the conversions alone
+     * - If the traffic split was changed: the conversions alone. (However few of them are from before. If a wave of
+     *   visitors came then who hardly ever convert, most of them got the same version.)
      *
-     * Once asked, each is asked from then on. What made a winner can be gone by now, and the winner still be called.
+     * Once visitors were missed, it's asked from then on. What made a winner can be gone by now, and the winner still
+     * be called.
      *
      * @param array<string, mixed>|null $revenue As buildRevenue() has it, if the test is judged on that
      * @param array<string, int> $visitors Versions still taking new visitors
@@ -898,8 +900,9 @@ class StatsService extends Component
         // (The report of each can have come after all)
         $isMissed = array_sum($missed) > 0
             && ($wasAsked(self::AMONG_COUNTED) || self::isMissedUnevenly($visitors, $missed));
-        // (A test that had ended before this was asked keeps its result)
-        $mayAsk = !$test->isCompleted() || self::readLooks($storedLooks, $question) === null;
+        // (A test that had ended before this was asked keeps its result. Nothing was stored of it before 1.10.0)
+        $mayAsk = !$test->isCompleted()
+            || ($storedLooks !== '' && self::readLooks($storedLooks, $question) === null);
         $isChanged = ($mayAsk || $wasAsked(self::BY_SPLIT))
             && ABTestCraft::getInstance()->activity->hasSplitChanged($test);
         if (!$isMissed && !$isChanged) {
@@ -914,17 +917,11 @@ class StatsService extends Component
             $comparisons[self::AMONG_COUNTED] =
                 fn(string $first, string $second): array => $converted->amongCounted($first, $second);
         }
-        if (
-            $isMissed
-            || $wasAsked(self::BY_SPLIT)
-            || $converted->shareBeforeLastChange() >= self::CHANGE_MATTERS
-        ) {
-            $comparisons[self::BY_SPLIT] = function (string $first, string $second) use ($converted): array {
-                $result = $converted->bySplit($first, $second);
+        $comparisons[self::BY_SPLIT] = function (string $first, string $second) use ($converted): array {
+            $result = $converted->bySplit($first, $second);
 
-                return ['p' => $result->pValue(), 'better' => $result->isBetter()];
-            };
-        }
+            return ['p' => $result->pValue(), 'better' => $result->isBetter()];
+        };
 
         return $comparisons;
     }
@@ -1002,25 +999,24 @@ class StatsService extends Component
      */
     public function rememberCrossChecks(Test $test): void
     {
-        ['crossChecks' => $checks, 'unconfirmed' => $unconfirmed] = $this->getSummaryStats($test);
-        if ($checks !== []) {
+        $stats = $this->getSummaryStats($test);
+        $question = self::questionOf($test, $stats['judgedOn'] === Goal::JUDGE_REVENUE);
+        if ($stats['crossChecks'] !== []) {
             ABTestCraft::getInstance()->state->add(
                 self::CROSS_CHECKS_KEY . $test->id,
-                (string) json_encode([$checks, $unconfirmed])
+                (string) json_encode([$question => [$stats['crossChecks'], $stats['unconfirmed']]])
             );
         }
     }
 
     /**
      * @return array{array<string, bool>, string[]}|null Whether its result holds in each, and the variants beside the
-     *     winner that aren't clear
+     *     winner that aren't clear. Null if nothing was kept, or only for another goal.
      */
-    private function keptCrossChecks(Test $test): ?array
+    private function keptCrossChecks(Test $test, string $question): ?array
     {
-        $kept = $test->id !== null && $test->isCompleted()
-            ? ABTestCraft::getInstance()->state->get(self::CROSS_CHECKS_KEY . $test->id)
-            : null;
-        $said = json_decode((string) $kept, true);
+        $kept = ABTestCraft::getInstance()->state->get(self::CROSS_CHECKS_KEY . $test->id);
+        $said = json_decode((string) $kept, true)[$question] ?? null;
 
         return is_array($said) && isset($said[0], $said[1]) ? $said : null;
     }
@@ -1057,6 +1053,12 @@ class StatsService extends Component
         return $winner !== null && $shares[$winner] >= $most / 2
             ? $winner
             : (string) array_search($most, $shares, true);
+    }
+
+    /** What a test is judged on, as its looks are stored by */
+    private static function questionOf(Test $test, bool $isOnRevenue): string
+    {
+        return ($test->primaryGoalType ?? TrackingService::ANY_GOAL) . ($isOnRevenue ? '|revenue' : '');
     }
 
     /**
@@ -1477,8 +1479,9 @@ class StatsService extends Component
 
             return ['reason' => 'splitChanged', 'text' => 'The traffic split was changed'
                 . ($changedAt !== null ? ' on ' . SiteTime::at($changedAt)->format('M j') : '') . ', so one version '
-                . 'has more of the latest visitors, who have had less time to convert. With the visitors from before '
-                . "and after the change compared separately, the result isn't clear.",
+                . "has more of the latest visitors. They've had less time to convert, and can be different people from "
+                . 'the first ones. With the visitors from before and after the change compared separately, the result '
+                . "isn't clear.",
                 'advice' => 'Let the test run on until it is.'];
         }
 
@@ -1829,8 +1832,6 @@ class StatsService extends Component
             if (!$this->evaluateGuardrailFor($test, $totals, $counted, $key, $watched)['shouldTrigger']) {
                 return false;
             }
-        } elseif ($converted->shareBeforeLastChange() < self::CHANGE_MATTERS) {
-            return true;
         }
         $settings = $test->getGuardrail();
         $drop = $settings['drop'] / 100;

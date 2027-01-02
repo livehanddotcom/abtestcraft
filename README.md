@@ -330,7 +330,7 @@ Each test also has, on its settings page:
   - the split check fails;
   - a version had no conversions on a goal that the others' rate says it should have had at least 10 on (it doesn't have the tracked form, say);
   - with [tested pages from Cloudflare](#serving-tested-pages-from-cloudflare), a version may only win because some of its visitors weren't counted. Something can block the reports that count them, for one version only. Those of them who come back or reach a goal are found, and the others make the version look better than it is (or worse, if its clicks weren't reported either);
-  - you changed the traffic split while the test ran, and the result isn't clear when the visitors from before and after the change are compared separately. One version has more of the newest visitors after such a change, and they have had less time to convert. Let the test run on until the result is clear.
+  - you changed the traffic split while the test ran, and the result isn't clear when the visitors from before and after the change are compared separately. One version has more of the newest visitors after such a change. They have had less time to convert, and they can be different people from the first ones, who came on a weekend or from a campaign, say. Let the test run on until the result is clear.
 
   In the last two cases, the result also has to be clear by the conversions alone: each one is compared with the traffic split there was when its visitor came. If visitors weren't counted, it has to be clear among those who were counted right away, too.
 
@@ -443,7 +443,7 @@ With several groups, one will often look like a winner by chance, so:
 - A row says **Too few visitors to tell** until at least one variant has.
 - Otherwise it says **Variant likely better** or **Variant likely worse** only when the difference holds after correcting for the number of groups compared (Holm–Bonferroni), and **No clear difference** when it doesn't.
 - Groups never call a winner, and a group's verdict can come and go as visitors arrive: the higher confidence a test's winner needs after its planned sample isn't asked of groups. Decide on the whole test's result, or run a new test aimed at the group.
-- If the traffic split was changed during the test, or the test's result is in doubt, the groups show their numbers, but each says **Not compared**. What makes the whole test's numbers misleading does the same in every group, and only the whole test's result allows for it.
+- If the traffic split was changed during the test, or the test's result is in doubt, the groups show their numbers, and the ones with enough visitors say **Not compared**. What makes the whole test's numbers misleading does the same in every group, and only the whole test's result allows for it.
 
 The breakdown is also on the shared results link, in its PDF, and in the CSV export (`./craft abtestcraft/tests/export`). Tests that were already running when a site updated to 1.7.0 have groups from the update onwards, and say so.
 

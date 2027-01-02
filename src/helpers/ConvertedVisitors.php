@@ -20,9 +20,10 @@ use yii\db\Expression;
  * - Visitors were missed when they came (TrackingService::recordMissedVisitor()). Those found later are only known
  *   because they came back or reached a goal, and nobody knows how many others there were. So the versions are also
  *   compared by the visitors who were counted when they came (amongCounted()).
- * - The traffic split was changed. One version's visitors are newer then, and had less time to convert. So the
- *   versions are also compared by their conversions alone (bySplit()). That helps, too, if those missed in one version
- *   convert less often than others (all of them with an old browser, say).
+ * - The traffic split was changed. One version's visitors are newer then. They had less time to convert, and the first
+ *   ones can have been different people (a launch, a weekend). So the versions are also compared by their conversions
+ *   alone (bySplit()). That helps, too, if those missed in one version convert less often than others (all of them with
+ *   an old browser, say).
  */
 final class ConvertedVisitors
 {
@@ -31,8 +32,8 @@ final class ConvertedVisitors
      * @param array<string, int> $missed How many of them were missed when they came
      * @param array<array<string, int>|null> $splits Each traffic split the test had, the one of now first: shares in
      *     percent, null if nobody knows
-     * @param array<array{variant: string, split: int, isMissed: bool, visitors: int, sum: float, squares: float}> $rows
-     *     The converted ones, those alike together. `sum`: what they add up to, each of them 1 or what they spent.
+     * @param array<array{variant: string, split: int, isMissed: bool, sum: float, squares: float}> $rows The converted
+     *     ones, those alike together. `sum`: what they add up to, each of them 1 or what they spent.
      */
     private function __construct(
         private readonly array $visitors,
@@ -121,7 +122,6 @@ final class ConvertedVisitors
             ->select([
                 'came',
                 'isMissed',
-                'visitors' => 'COUNT(*)',
                 'sum' => 'SUM([[amount]])',
                 'squares' => 'SUM([[amount]] * [[amount]])',
             ])
@@ -134,21 +134,12 @@ final class ConvertedVisitors
                 'variant' => $variant,
                 'split' => (int) $split,
                 'isMissed' => (bool) $row['isMissed'],
-                'visitors' => (int) $row['visitors'],
                 'sum' => (float) $row['sum'],
                 'squares' => (float) $row['squares'],
             ];
         }
 
         return new self($visitors, $missed, array_column($splits, 'shares'), $rows, $isRevenue);
-    }
-
-    /** The share of them who came before the traffic split was last changed */
-    public function shareBeforeLastChange(): float
-    {
-        $before = array_filter($this->rows, fn(array $row): bool => $row['split'] > 0);
-
-        return array_sum(array_column($before, 'visitors')) / max(1, array_sum(array_column($this->rows, 'visitors')));
     }
 
     /**

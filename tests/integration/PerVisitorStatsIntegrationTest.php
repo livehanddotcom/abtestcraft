@@ -424,8 +424,8 @@ class PerVisitorStatsIntegrationTest extends Unit
         $test->getFirstVariant()->trafficShare = $before;
         StoredResults::changeSplit($test, $since, '-6 days');
         foreach ($days as $day => [$original, $variant]) {
-            $this->addStats($test, Test::VARIANT_CONTROL, $original[0], $original[1], on: $day);
-            $this->addStats($test, Test::VARIANT_VARIANT, $variant[0], $variant[1], on: $day);
+            StoredResults::add($test, Test::VARIANT_CONTROL, $original, $day);
+            StoredResults::add($test, Test::VARIANT_VARIANT, $variant, $day);
         }
 
         $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
@@ -461,7 +461,7 @@ class PerVisitorStatsIntegrationTest extends Unit
             // By the clock, 62.5% were to get the variant that day. Nobody knows how many came before noon
             'most came in the morning of the day it was changed' => [50, 75, [
                 '-10 days' => [[3000, 300], [3000, 390]],
-                '-6 days' => [[2700, 270], [3300, 429]],
+                '-6 days 08:00' => [[2700, 270], [3300, 429]],
                 '-2 days' => [[1000, 100], [3000, 390]],
             ], null],
         ];
