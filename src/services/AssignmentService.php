@@ -7,6 +7,7 @@ namespace livehand\abtestcraft\services;
 use Craft;
 use craft\base\Component;
 use craft\db\Query;
+use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use livehand\abtestcraft\helpers\FailOpen;
 use livehand\abtestcraft\helpers\UpdateTime;
@@ -39,9 +40,6 @@ class AssignmentService extends Component
      * Characters of the test's UID kept in its cookie
      */
     private const TEST_CODE_LENGTH = 12;
-
-    /** Ends a test's cookie that the visitor's browser made (cookieOf()), until the server's own replaces it */
-    private const BY_BROWSER = '.new';
 
     /**
      * The visitor's version of a test, assigning one if they're new to it.
@@ -127,14 +125,15 @@ class AssignmentService extends Component
 
     /**
      * The cookie of a visitor who joins the test in a version: for a copy of the page at Cloudflare, whose script
-     * gives it to them (cloudflare\JoinScript). It says that they've seen the page. The server's own doesn't: a page
-     * that turned someone away after all leaves it too (forgetUncountedVisitors()).
+     * gives it to them (cloudflare\JoinScript). It says that they've seen the page, and when the copy was made: the
+     * traffic split of then gave them their version, however much later the server hears of them. The server's own
+     * doesn't say so: a page that turned someone away after all leaves it too (forgetUncountedVisitors()).
      *
      * @return array{0: string, 1: string} Its name and value
      */
     public function cookieOf(Test $test, string $variant): array
     {
-        return [$this->getTestCookieName($test), $this->getTestCookieValue($test, $variant) . self::BY_BROWSER];
+        return [$this->getTestCookieName($test), $this->getTestCookieValue($test, $variant) . '.' . time()];
     }
 
     /** Whether the visitor's browser says just now that it put them in a test */
@@ -180,7 +179,7 @@ class AssignmentService extends Component
         $others = array_diff(array_keys(array_filter(
             $_COOKIE,
             fn(mixed $value, int|string $name): bool => str_starts_with((string) $name, self::VISITOR_COOKIE_PREFIX)
-                && is_string($value) && str_ends_with($value, self::BY_BROWSER),
+                && is_string($value) && $this->splitCookieValue($value)[2] !== null,
             ARRAY_FILTER_USE_BOTH,
         )), $known);
         if ($others === [] || $visitorId !== $this->getVisitorId()) {
@@ -207,7 +206,7 @@ class AssignmentService extends Component
         }
         $hasJoined = false;
         foreach ($tests as $test) {
-            $isByBrowser = $test->isRunning() && $this->splitCookieValue($this->getRawTestCookie($test))[2];
+            $isByBrowser = $test->isRunning() && $this->splitCookieValue($this->getRawTestCookie($test))[2] !== null;
             $variant = $isByBrowser ? $this->getVisitorVariant($test) : null;
             if ($variant !== null && $this->checkCookieHasVisitor($test, $variant) !== null) {
                 $hasJoined = true;
@@ -253,7 +252,7 @@ class AssignmentService extends Component
         // deleted test whose handle was reused) and that version still gets visitors: a version the guardrail
         // switched off gains none (R14-C3). Otherwise they're new to the test.
         $code = $this->getTestCode($test);
-        [, $cookieCode, $isByBrowser] = $this->splitCookieValue($this->getRawTestCookie($test));
+        [, $cookieCode, $came] = $this->splitCookieValue($this->getRawTestCookie($test));
         // A cookie from before 1.10.0 has no code. 1.9.0 never renewed the visitor ID, so it often expired first:
         // for a test that was running before the update, the cookie is taken as this test's, or most of its
         // visitors were split again after the update, and many saw the other version (R17-JC-1).
@@ -265,7 +264,7 @@ class AssignmentService extends Component
             $visitorId = StringHelper::UUID();
             $this->setVisitorIdCookie($visitorId);
         }
-        $this->linkVisitor($test, $visitorId, $variant, $isByBrowser && !$this->isReportingJoin);
+        $this->linkVisitor($test, $visitorId, $variant, $came);
         if ($cookieCode === null) {
             // With this test's code from now on
             $this->setVariantCookie($test, $variant);
@@ -361,14 +360,22 @@ class AssignmentService extends Component
 
     /**
      * Records a visitor in the version they already see, and counts them
+     *
+     * @param int|null $came When they came, if their browser put them in the test. That can be long ago: unless it
+     *     reports it just now, they were missed then.
      */
-    private function linkVisitor(Test $test, string $visitorId, string $variant, bool $wasMissed): void
+    private function linkVisitor(Test $test, string $visitorId, string $variant, ?int $came): void
     {
         $record = new VisitorRecord();
         $record->testId = $test->id;
         $record->visitorId = $visitorId;
         $record->variant = $variant;
         $record->converted = false;
+        if ($came !== null) {
+            // (Anyone can change their cookies: it's while the test ran in any case)
+            $came = min(time(), max($came, $test->startedAt?->getTimestamp() ?? 0));
+            $record->dateCreated = Db::prepareDateForDb((new \DateTime())->setTimestamp($came));
+        }
         $segments = ABTestCraft::getInstance()->segments;
         $groups = $segments->getCurrentGroupsToStore();
         $segments->applyToRecord($record, $groups);
@@ -377,7 +384,7 @@ class AssignmentService extends Component
             return; // recorded by the visitor's parallel request
         }
         if ($saved) {
-            $this->countNewVisitor($test, $record, $variant, $groups, $wasMissed);
+            $this->countNewVisitor($test, $record, $variant, $groups, $came !== null && !$this->isReportingJoin);
         } else {
             Craft::warning(
                 "Couldn't link a visitor ID for test {$test->id}: " . json_encode($record->getErrors()),
@@ -461,7 +468,8 @@ class AssignmentService extends Component
 
     /**
      * The test's cookie as sent: its version, since 1.10.0 a dot and the
-     * test's code, and BY_BROWSER if the server didn't make it
+     * test's code, and another dot and a time if the server didn't make it
+     * (cookieOf())
      */
     private function getRawTestCookie(Test $test): ?string
     {
@@ -469,18 +477,17 @@ class AssignmentService extends Component
     }
 
     /**
-     * @return array{0: string|null, 1: string|null, 2: bool} The version, the test's code, and whether the visitor's
-     *     browser made it
+     * @return array{0: string|null, 1: string|null, 2: int|null} The version, the test's code, and when they came, if
+     *     the visitor's browser made it
      */
     private function splitCookieValue(?string $value): array
     {
         if ($value === null || $value === '') {
-            return [null, null, false];
+            return [null, null, null];
         }
-        $isByBrowser = str_ends_with($value, self::BY_BROWSER);
-        $parts = explode('.', $isByBrowser ? substr($value, 0, -strlen(self::BY_BROWSER)) : $value, 2);
+        $parts = explode('.', $value, 3);
 
-        return [$parts[0], $parts[1] ?? null, $isByBrowser];
+        return [$parts[0], $parts[1] ?? null, isset($parts[2]) ? (int) $parts[2] : null];
     }
 
     /**
@@ -817,13 +824,12 @@ class AssignmentService extends Component
             return $value === '1' ? $value : null;
         }
 
-        // Validate test cookies: a version key, then (since 1.10.0) a dot and the test's code
+        // Validate test cookies: a version key, then (since 1.10.0) a dot and the test's code, then another dot and a
+        // time if the visitor's browser made it
         if (str_starts_with($name, self::VISITOR_COOKIE_PREFIX)) {
-            [$version, $code] = $this->splitCookieValue($value);
-            if (
-                !in_array($version, [Test::VARIANT_CONTROL, ...Variant::KEYS], true)
-                || ($code !== null && !preg_match('/^[a-f0-9]{' . self::TEST_CODE_LENGTH . '}$/', $code))
-            ) {
+            $hasForm = preg_match('/^\w+(\.[a-f0-9]{' . self::TEST_CODE_LENGTH . '}(\.\d{10})?)?$/D', $value) === 1;
+            $version = $this->splitCookieValue($value)[0];
+            if (!$hasForm || !in_array($version, [Test::VARIANT_CONTROL, ...Variant::KEYS], true)) {
                 // Info, and without the value: it's whatever the request sent
                 Craft::info('Invalid variant cookie value detected', __METHOD__);
                 return null;

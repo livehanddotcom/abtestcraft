@@ -506,7 +506,7 @@ final class CloudflareCountingIntegrationTest extends Unit
         $before = $this->counted();
         $cookie = "_abtestcraft_{$this->test->siteId}_{$this->test->handle}";
         $cookies = $this->cookiesFrom($this->open(1, 2));
-        $this->assertStringEndsWith('.new', $cookies[$cookie], 'The browser’s');
+        $this->assertMatchesRegularExpression('/^variant\.\w+\.\d{10}$/D', $cookies[$cookie], 'The browser’s');
 
         $page = $this->visit(1, $cookies, headers: [self::RAY]);
 

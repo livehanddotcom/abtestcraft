@@ -132,8 +132,8 @@ class PageScriptsIntegrationTest extends Unit
             0,
             3,
         ));
-        // (Its ending tells the server who made it)
-        $this->assertSame(['variant.0123456789ab.new', '1'], array_slice(array_values($result['cookies']), 0, 2));
+        // (Its ending tells the server who made it, and when)
+        $this->assertSame(['variant.0123456789ab.<now>', '1'], array_slice(array_values($result['cookies']), 0, 2));
         $this->assertMatchesRegularExpression(
             '/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/D',
             $result['cookies']['_abtestcraft_vid'],
@@ -198,7 +198,7 @@ class PageScriptsIntegrationTest extends Unit
             '_abtestcraft_1_other' => 'control.ba9876543210',
             '_abtestcraft_on' => '1',
             '_abtestcraft_vid' => 'their-id',
-            '_abtestcraft_1_hero' => 'variant.0123456789ab.new',
+            '_abtestcraft_1_hero' => 'variant.0123456789ab.<now>',
         ], array_slice($result['cookies'], 0, 4));
     }
 
@@ -289,6 +289,12 @@ class PageScriptsIntegrationTest extends Unit
         proc_close($process);
         $result = json_decode((string) $out, true);
         $this->assertIsArray($result, (string) $err);
+        // (What a copy's cookie ends in: when it was made)
+        $result['cookies'] = preg_replace_callback(
+            '/(?<=\.)\d{10}$/D',
+            fn(array $time): string => abs(time() - (int) $time[0]) < 60 ? '<now>' : $time[0],
+            $result['cookies'] ?? [],
+        );
 
         return $result;
     }

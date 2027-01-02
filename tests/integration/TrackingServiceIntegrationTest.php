@@ -7,6 +7,8 @@ namespace livehand\abtestcraft\tests\integration;
 use Codeception\Test\Unit;
 use Craft;
 use craft\db\Query;
+use craft\helpers\DateTimeHelper;
+use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use livehand\abtestcraft\models\Goal;
 use livehand\abtestcraft\models\Settings;
@@ -572,6 +574,42 @@ class TrackingServiceIntegrationTest extends Unit
         }
     }
 
+    /**
+     * They're only known of once they come back or reach a goal. The traffic split there was when they came gave them
+     * their version, so that's when they joined. (The results go by it: ConvertedVisitors.)
+     *
+     * @dataProvider timesTheyCame
+     */
+    public function testWhoeverWasMissedJoinedWhenTheyCame(string $says, string $is): void
+    {
+        $record = $this->createTestRecord();
+        $record->startedAt = Db::prepareDateForDb(new DateTime('-5 days'));
+        $record->save(false);
+        $plugin = ABTestCraft::getInstance();
+        $test = $plugin->tests->getTestById((int) $record->id);
+        [$cookie, $value] = $plugin->assignment->cookieOf($test, 'variant');
+        $value = preg_replace('/\d{10}$/D', (string) (new DateTime($says))->getTimestamp(), $value);
+        $sent = ['_abtestcraft_vid' => StringHelper::UUID(), $cookie => $value];
+        $_COOKIE = $sent + $_COOKIE;
+        try {
+            $this->assertTrue($this->service->recordConversion($test, Goal::TYPE_CUSTOM));
+            $joined = DateTimeHelper::toDateTime($plugin->assignment->findVisitor($test)?->dateCreated);
+            $this->assertEqualsWithDelta((new DateTime($is))->getTimestamp(), $joined?->getTimestamp(), 5);
+        } finally {
+            $_COOKIE = array_diff_key($_COOKIE, $sent);
+        }
+    }
+
+    public static function timesTheyCame(): array
+    {
+        return [
+            'three days ago' => ['-3 days', '-3 days'],
+            // Anyone can write what they like into a cookie
+            'before the test began' => ['-9 days', '-5 days'],
+            'tomorrow' => ['+1 day', 'now'],
+        ];
+    }
+
     /** If they can't be counted either (R16-L2), nobody was missed yet: that's said when they are */
     public function testWhoeverCantBeCountedYetIsMissedOnce(): void
     {
@@ -579,7 +617,7 @@ class TrackingServiceIntegrationTest extends Unit
         $test = $plugin->tests->getTestById((int) $this->createTestRecord()->id);
         [$cookie, $value] = $plugin->assignment->cookieOf($test, 'variant');
         // (Anybody can send a cookie that arrives as a list)
-        $sent = ['_abtestcraft_vid' => StringHelper::UUID(), $cookie => $value, '_abtestcraft_1_list' => ['a.new']];
+        $sent = ['_abtestcraft_vid' => StringHelper::UUID(), $cookie => $value, '_abtestcraft_1_list' => ['a.b.1']];
         $counts = static function () use ($plugin, $test, $sent): array {
             $tests = $plugin->assignment->findTests($sent['_abtestcraft_vid']);
             $stats = $plugin->stats->getSummaryStats($test);
