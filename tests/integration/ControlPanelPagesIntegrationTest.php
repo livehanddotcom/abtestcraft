@@ -37,6 +37,7 @@ use livehand\abtestcraft\services\TrackingService;
 use livehand\abtestcraft\widgets\TestsWidget;
 use yii\web\Response;
 use livehand\abtestcraft\tests\Support\Statements;
+use livehand\abtestcraft\tests\Support\StoredResults;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -643,6 +644,40 @@ class ControlPanelPagesIntegrationTest extends Unit
             Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
             $this->assertMatchesRegularExpression("/{$name}[\s\S]{0,1500}Check it first/", (string) (new TestsWidget())->getBodyHtml());
         }
+    }
+
+    /**
+     * R59: after a changed split there's nothing to check and only to wait, and once the test has ended not even that
+     */
+    public function testAfterAChangedSplitTheResultsSayToWait(): void
+    {
+        $test = $this->createTest(['startedAt' => '-20 days', 'primaryGoalType' => Goal::TYPE_FORM]);
+        foreach ([
+            '-8 days' => [Test::VARIANT_CONTROL => [16000, 1920], Test::VARIANT_VARIANT => [16000, 1920]],
+            '-1 day' => [Test::VARIANT_CONTROL => [36000, 2880], Test::VARIANT_VARIANT => [4000, 320]],
+        ] as $at => $versions) {
+            foreach ($versions as $version => $numbers) {
+                StoredResults::add($test, $version, $numbers, $at, Goal::TYPE_FORM);
+            }
+        }
+        StoredResults::changeSplit($test, 10, '-5 days');
+        $text = function () use ($test): string {
+            $html = html_entity_decode(strip_tags($this->results($test)), ENT_QUOTES);
+
+            return (string) preg_replace('/\s+/', ' ', $html);
+        };
+
+        $now = $text();
+        $this->assertStringContainsString("don't act on this result yet. The traffic split was changed on ", $now);
+        $this->assertStringContainsString("the result isn't clear. Let the test run on until it is.", $now);
+        $this->assertStringContainsString("the result isn't clear. Until it is, a winner chosen now may be the wrong one.", $now);
+        $this->assertStringNotContainsString('safe to act on', $now);
+
+        $ended = ['status' => Test::STATUS_COMPLETED, 'endedAt' => Db::prepareDateForDb(new DateTime())];
+        Db::update('{{%abtestcraft_tests}}', $ended, ['id' => $test->id]);
+        $now = $text();
+        $this->assertStringContainsString("Don't rely on this result. The traffic split was changed on ", $now);
+        $this->assertStringNotContainsString('Let the test run on', $now);
     }
 
     public function testTheListAndWidgetExplainAnUnreliableResultBeforeThePlannedSample(): void
@@ -2978,23 +3013,25 @@ class ControlPanelPagesIntegrationTest extends Unit
             return [$sent, $html];
         };
 
-        // How each day went is only looked up for a test that has a result and isn't over
-        $isPerDay = fn(string $sql): bool => str_contains($sql, 'daily_stats') && !str_contains($sql, 'SUM(');
-        $count = function () use ($list, $isPerDay): array {
+        // How each day went is only looked up for a test that has a result and isn't over, and so is who converted by
+        // which split if that was changed
+        $isPerTest = fn(string $sql): bool => str_contains($sql, 'visitor_goals')
+            || (str_contains($sql, 'daily_stats') && !str_contains($sql, 'SUM('));
+        $count = function () use ($list, $isPerTest): array {
             $list();
             [$sent, $html] = $list();
             $this->assertStringContainsString('shown to everyone', $html);
-            $perDay = array_filter($sent, $isPerDay);
+            $perTest = array_filter($sent, $isPerTest);
 
-            return [count($perDay), count($sent) - count($perDay), substr_count($html, 'abtc-name')];
+            return [count($perTest), count($sent) - count($perTest), substr_count($html, 'abtc-name')];
         };
 
         $addOneOfEach();
-        [$perDay, $others, $tests] = $count();
-        $this->assertSame(2, $perDay);
+        [$perTest, $others, $tests] = $count();
+        $this->assertSame(4, $perTest);
         $addOneOfEach();
         $addOneOfEach();
-        $this->assertSame([6, $others, $tests + 12], $count());
+        $this->assertSame([12, $others, $tests + 12], $count());
         $this->assertLessThan(15, $others);
     }
 

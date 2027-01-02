@@ -118,14 +118,20 @@ class TestsController extends Controller
     /**
      * Why the results can't be trusted, if there's a reason
      */
-    private static function trustWarning(array $stats): ?string
+    private static function trustWarning(Test $test, array $stats): ?string
     {
         if ($stats['unevenGoalSince'] !== null) {
             return "These results can't be trusted: a goal was added or changed and the traffic split changed during "
                 . 'the test.';
         }
 
-        return isset($stats['doubt']) ? "Don't rely on these results yet. {$stats['doubt']['text']}" : null;
+        if (!isset($stats['doubt'])) {
+            return null;
+        }
+        $advice = $test->isCompleted() ? null : $stats['doubt']['advice'] ?? null;
+
+        return "Don't rely on these results" . ($test->isCompleted() ? '' : ' yet') . ". {$stats['doubt']['text']}"
+            . ($advice !== null ? " $advice" : '');
     }
 
     /**
@@ -218,7 +224,7 @@ class TestsController extends Controller
             $this->stdout("  Improvement: {$improvementStr}\n", $improvementColor);
         }
 
-        $warning = self::trustWarning($stats);
+        $warning = self::trustWarning($model, $stats);
         if ($warning !== null) {
             $this->stdout("  Warning: {$warning}\n", Console::FG_RED);
         }
@@ -454,7 +460,7 @@ class TestsController extends Controller
         if ($byNumbers !== null) {
             $rows[] = ['Winner by the numbers', $byNumbers];
         }
-        $warning = self::trustWarning($stats);
+        $warning = self::trustWarning($model, $stats);
         if ($warning !== null) {
             $rows[] = ['Warning', $warning];
         }

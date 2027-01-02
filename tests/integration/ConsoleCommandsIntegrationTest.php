@@ -21,6 +21,7 @@ use livehand\abtestcraft\records\DailyStatsRecord;
 use livehand\abtestcraft\records\GoalRecord;
 use livehand\abtestcraft\records\TestRecord;
 use livehand\abtestcraft\records\VisitorRecord;
+use livehand\abtestcraft\tests\Support\StoredResults;
 use livehand\abtestcraft\tests\Support\TestVariants;
 
 /**
@@ -312,6 +313,58 @@ class ConsoleCommandsIntegrationTest extends Unit
         } finally {
             $plugin->set('state', $state);
         }
+    }
+
+    /** The variant wins, but only as most of the visitors since the split was changed got the original */
+    private function addResultsInDoubt(Test $test): void
+    {
+        StoredResults::changeSplit($test, 10, '-45 days');
+        $days = [
+            '-50 days' => [[16000, 1920], [16000, 1920]],
+            '-40 days' => [[36000, 2880], [4000, 320]],
+        ];
+        foreach ($days as $at => [$original, $variant]) {
+            StoredResults::add($test, Test::VARIANT_CONTROL, $original, $at);
+            StoredResults::add($test, Test::VARIANT_VARIANT, $variant, $at);
+        }
+    }
+
+    public function testStatsSayWhatToDoAboutAResultInDoubt(): void
+    {
+        $test = $this->createTest(['startedAt' => '-60 days']);
+        $this->addResultsInDoubt($test);
+
+        [, $output] = $this->craft('abtestcraft/tests/stats', (string) $test->id);
+        $this->assertStringContainsString("Don't rely on these results yet. The traffic split was changed on", $output);
+        $this->assertStringContainsString("the result isn't clear. Let the test run on until it is.", $output);
+
+        $ended = ['status' => Test::STATUS_COMPLETED, 'endedAt' => Db::prepareDateForDb(new DateTime())];
+        Db::update('{{%abtestcraft_tests}}', $ended, ['id' => $test->id]);
+        [, $output] = $this->craft('abtestcraft/tests/stats', (string) $test->id);
+        $this->assertStringContainsString("Don't rely on these results. The traffic split was changed on", $output);
+        $this->assertStringNotContainsString('Let the test run on', $output);
+    }
+
+    /** That's worked out from the visitors it removes (StatsService::otherComparisons()) */
+    public function testCleanupKeepsWhetherAResultIsInDoubt(): void
+    {
+        $test = $this->createTest([
+            'status' => Test::STATUS_COMPLETED, 'startedAt' => '-60 days', 'endedAt' => '-35 days',
+        ]);
+        $this->addResultsInDoubt($test);
+        $doubt = static function () use ($test): ?array {
+            ABTestCraft::getInstance()->stats->invalidateStatsCache((int) $test->id);
+
+            return ABTestCraft::getInstance()->stats->getSummaryStats($test)['doubt'];
+        };
+        $before = $doubt();
+        $this->assertSame('splitChanged', $before['reason'] ?? null);
+
+        [$code, $output] = $this->craft('abtestcraft/tests/cleanup', '--days=30', '--force');
+
+        $this->assertSame(0, $code, $output);
+        $this->assertSame(0, $this->visitorCount($test));
+        $this->assertSame($before, $doubt());
     }
 
     public function testCleanupRemovesOnlyOldVisitorsOfCompletedTests(): void

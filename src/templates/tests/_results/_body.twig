@@ -389,7 +389,7 @@
                     {% endif %}
 
                     {# Ending before the planned sample and minimum days: say so where the test is ended #}
-                    {% set endEarlyWarning = (stats.unevenGoalSince ?? null) ? 'These results can\'t be trusted: a goal was added or changed and the traffic split changed during the test.' : (doubt ? doubt.text ~ ' Until that\'s explained, a winner chosen now may be the wrong one.' : (not (stats.verdictReady ?? false) ? (
+                    {% set endEarlyWarning = (stats.unevenGoalSince ?? null) ? 'These results can\'t be trusted: a goal was added or changed and the traffic split changed during the test.' : (doubt ? doubt.text ~ (doubt.reason == 'splitChanged' ? ' Until it is' : ' Until that\'s explained') ~ ', a winner chosen now may be the wrong one.' : (not (stats.verdictReady ?? false) ? (
                         'This test hasn\'t reached '
                         ~ (missesBuyers ? 'at least ' ~ rev.minBuyers ~ ' buyers in each version' : not stats.sampleReached ? (stats.waitingForBaseline ?? false) ? 'its planned sample (the original has no conversions)' : 'its planned sample (' ~ stats.progressPercent ~ '% of ' ~ stats.sampleSizeNeeded|number_format ~ ' visitors per version)' : '')
                         ~ (not stats.sampleReached and not stats.durationReached ? ' or ' : '')
@@ -596,7 +596,7 @@
                     {% if stats.unevenGoalSince ?? null %}
                         <p><strong>This result can't be trusted.</strong> {{ test.primaryGoalType ? 'The goal it\'s judged on' : 'One of its goals' }} was added or changed on {{ stats.unevenGoalSince|date('M j', craft.abtestcraft.siteTimeZone) }}, after the test started, and the traffic split changed too, so one version has more visitors who couldn't have converted on it.</p>
                     {% elseif doubt %}
-                        <p><strong>Don't rely on this result yet.</strong> {{ doubt.text }}</p>
+                        <p><strong>Don't rely on this result.</strong> {{ doubt.text }}</p>
                     {% endif %}
                 {% elseif tone == 'loss' and not stats.isSignificant %}
                     <h2 id="abtc-verdict-title">Paused by the safety guardrail</h2>
@@ -650,7 +650,7 @@
                         {% endif %}
                     </p>
                     {% if doubt %}
-                        <p>{{ doubt.text }}{% if doubt.reason == 'lateGoal' %} To find out which version is better, end this test and start a new one.{% endif %}</p>
+                        <p>{{ doubt.text }} {{ doubt.advice ?? '' }}</p>
                         {% if not isReport and test.isRunning and test.whenWinnerFound != 'notify' %}
                             <p>The test is set to end by itself when a winner is found. That's on hold because of this: end it yourself if you're sure of the result.</p>
                         {% endif %}
@@ -687,7 +687,7 @@
                     {% if stats.isNearMiss %}
                         <p>{{ nearText }} but a winner needs {{ neededPct }} now. See <em>How to read these results</em> for why that's more than {{ thresholdPct }}%.</p>
                     {% endif %}
-                    {% if doubt %}<p><strong>Don't rely on this result yet.</strong> {{ doubt.text }}</p>{% endif %}
+                    {% if doubt %}<p><strong>Don't rely on this result yet.</strong> {{ doubt.text }} {{ doubt.advice ?? '' }}</p>{% endif %}
                     {% if pastWinner %}<p>{{ pastWinnerText }}</p>{% endif %}
                     {# "A winner needs 99.9%" beside it read as "keep waiting" (R21-JN-3) #}
                     {% if not isReport and not doubt %}<p>It has reached its planned sample, so a winner is unlikely now. It's usually best to end the test and keep the version you prefer.</p>{% endif %}
