@@ -1353,7 +1353,9 @@ class PermissionsIntegrationTest extends Unit
     {
         $siteId = Craft::$app->getSites()->getPrimarySite()->id;
         $bySection = [];
-        foreach (Entry::find()->siteId($siteId)->status(null)->uri(':notempty:')->limit(200)->all() as $entry) {
+        // (Not the home page, if it's in a section with others: every address of the site starts with its own)
+        $uri = ['and', ':notempty:', 'not ' . Entry::HOMEPAGE_URI];
+        foreach (Entry::find()->siteId($siteId)->status(null)->uri($uri)->limit(200)->all() as $entry) {
             $section = $entry->getSection();
             if ($section && $section->type !== 'single') {
                 $bySection[$section->id][] = $entry;
