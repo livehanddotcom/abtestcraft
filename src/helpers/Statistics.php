@@ -134,24 +134,6 @@ final class Statistics
     }
 
     /**
-     * The p-value of a difference between two versions if nobody knows how many visitors they had, only how those were
-     * split. The split is chance, too: 50% of 10,000 can be 4,900. The more of them convert, the more of a difference
-     * that alone can make. For rates, this is the p-value of the conversions alone against the split: its chi-squared
-     * is exactly that much smaller. (For averages it's never too small, as only those who converted have a value.)
-     *
-     * @param float $pValue As if as many visitors as the split says had been counted
-     * @param float $rate The share of both versions' visitors who converted
-     */
-    public static function pValueBySplit(float $pValue, float $rate): float
-    {
-        if ($pValue <= 0 || $pValue >= 1) {
-            return $pValue;
-        }
-
-        return self::chiSquaredPValue(self::normalQuantile($pValue / 2) ** 2 * max(0.0, 1 - $rate));
-    }
-
-    /**
      * Inverse of the standard normal cumulative distribution function.
      *
      * Peter Acklam's rational approximation (relative error below 1.15e-9).
@@ -241,8 +223,6 @@ final class Statistics
      *
      * @param float $tau Spread of the mixing distribution: the size of
      *     difference (as a proportion) the test is most sensitive to
-     * @param bool $isBySplit Whether the visitors weren't counted, but are
-     *     as many as the split says (see pValueBySplit())
      * @return float|null The likelihood ratio, or null when there's no
      *     variance yet (no conversions in either group, or all converted)
      */
@@ -252,7 +232,6 @@ final class Statistics
         int $visitorsB,
         int $convertedB,
         float $tau,
-        bool $isBySplit = false,
     ): ?float {
         if ($visitorsA <= 0 || $visitorsB <= 0 || $tau <= 0) {
             return null;
@@ -262,12 +241,22 @@ final class Statistics
         // first visitors, with no conversions yet, had no variance at all: no evidence looked like certainty, and
         // harmless variants with a small share of the traffic were stopped (R19-N3)
         $rate = ($convertedA + $convertedB) / ($visitorsA + $visitorsB);
-        $variance = $rate * ($isBySplit ? 1 : 1 - $rate) * (1 / $visitorsA + 1 / $visitorsB);
+        $variance = $rate * (1 - $rate) * (1 / $visitorsA + 1 / $visitorsB);
         if ($variance <= 0) {
             return null;
         }
 
-        $difference = $convertedB / $visitorsB - $convertedA / $visitorsA;
+        return self::mixtureRatio($convertedB / $visitorsB - $convertedA / $visitorsA, $variance, $tau);
+    }
+
+    /**
+     * The same for any difference whose chance is known: its likelihood ratio
+     *
+     * @param float $variance Of the difference if there's none, above 0
+     * @param float $tau As for mixtureSprtRatio(), in the difference's own unit
+     */
+    public static function mixtureRatio(float $difference, float $variance, float $tau): float
+    {
         $tauSquared = $tau * $tau;
         $exponent = $difference ** 2 * $tauSquared / (2 * $variance * ($variance + $tauSquared));
 

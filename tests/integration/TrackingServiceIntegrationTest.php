@@ -605,6 +605,24 @@ class TrackingServiceIntegrationTest extends Unit
         }
     }
 
+    /** ... however often that's said, and no longer once their report has come after all */
+    public function testAMissedVisitorIsNotedOnce(): void
+    {
+        $test = ABTestCraft::getInstance()->tests->getTestById((int) $this->createTestRecord()->id);
+        $missed = static fn(): int => (int) DailyStatsRecord::findOne([
+            'testId' => $test->id, 'variant' => 'variant', 'goalType' => TrackingService::MISSED,
+        ])->visitors;
+        [$one, $another] = [StringHelper::UUID(), StringHelper::UUID()];
+        foreach ([$one, $another, $one] as $visitorId) {
+            $this->service->recordMissedVisitor($test, 'variant', $visitorId);
+        }
+        $this->assertSame(2, $missed());
+        foreach ([$one, $one] as $visitorId) {
+            $this->service->forgetMissedVisitor($test, 'variant', $visitorId);
+        }
+        $this->assertSame(1, $missed());
+    }
+
     /**
      * Slots are removed with the test (FK cascade), so nothing is left behind.
      * One conversion claims two slots: its goal type and '*' (any goal).

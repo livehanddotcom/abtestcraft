@@ -213,33 +213,38 @@ class HistoryIntegrationTest extends Unit
         foreach ([$at(12, 6), $at(12, 18), $at(17, 12), $at(20, 3)] as $i => $when) {
             $change($test, $when, $splits[$i], $splits[$i + 1]);
         }
-        $shares = fn(float ...$shares): array => array_combine(['control', 'variant', 'variant2'], $shares);
+        $shares = fn(int ...$shares): array => array_combine(['control', 'variant', 'variant2'], $shares);
+        // Each with the moment it was changed to, the one of now first
         $expected = [
-            '2026-11-11' => $shares(90, 5, 5),
-            // A quarter of the day by the first, half of it by the second, a quarter by the third
-            '2026-11-12' => $shares(66, 19.5, 14.5),
-            '2026-11-13' => $shares(34, 33, 33),
-            '2026-11-17' => $shares(37, 31.5, 31.5),
-            '2026-11-19' => $shares(40, 30, 30),
-            // It ended at nine: three hours by the one before, six by the last
-            '2026-11-20' => $shares(46.67, 26.67, 26.67),
+            [$at(20, 3), $shares(50, 25, 25)], [$at(17, 12), $shares(40, 30, 30)], [$at(12, 18), $shares(34, 33, 33)],
+            [$at(12, 6), $shares(70, 20, 10)], [null, $shares(90, 5, 5)],
         ];
-        $this->assertEquals($expected, $plugin->activity->splitsOn($test, array_keys($expected)));
-        $wholeDays = array_diff_key($expected, array_flip(['2026-11-12', '2026-11-17', '2026-11-20']));
-        $this->assertEquals($wholeDays, $plugin->activity->splitsOn($test, array_keys($expected), true));
+        $times = [PHP_INT_MAX, ...array_map(fn(array $one): int => $one[0]?->getTimestamp() ?? 0, $expected)];
+        foreach ($plugin->activity->splitsOf($test) as $i => $split) {
+            $is = ['from' => $times[$i + 1], 'to' => $times[$i], 'shares' => $expected[$i][1]];
+            $this->assertSame($is, $split, "Split $i");
+        }
+        $this->assertCount(5, $plugin->activity->splitsOf($test));
 
-        // Today is as long as it has lasted
-        $running = $this->createTest(['status' => Test::STATUS_RUNNING]);
-        $midnight = SiteTime::at()->setTime(0, 0);
-        $half = (clone $midnight)->modify('+' . intdiv(time() - $midnight->getTimestamp(), 2) . ' seconds');
-        $change($running, $half, '20% original, 80% variant', '50% original, 50% variant');
-        $today = SiteTime::date($midnight);
-        $this->assertEqualsWithDelta(35, $plugin->activity->splitsOn($running, [$today])[$today]['control'], 1);
+        // Days with more than one aren't compared with any
+        $dates = array_map(fn(int $day): string => "2026-11-$day", range(11, 20));
+        $days = $plugin->activity->splitsOn($test, $dates);
+        $this->assertSame([
+            '2026-11-11' => $shares(90, 5, 5), '2026-11-13' => $shares(34, 33, 33), '2026-11-14' => $shares(34, 33, 33),
+            '2026-11-15' => $shares(34, 33, 33), '2026-11-16' => $shares(34, 33, 33),
+            '2026-11-18' => $shares(40, 30, 30), '2026-11-19' => $shares(40, 30, 30),
+        ], $days);
 
         // One that can't be read isn't guessed at
         $change($test, $at(10, 12), 'a', $splits[0]);
         $dates = ['2026-11-09', '2026-11-10', '2026-11-11'];
         $this->assertSame(['2026-11-11'], array_keys($plugin->activity->splitsOn($test, $dates)));
+        $this->assertNull($plugin->activity->splitsOf($test)[5]['shares']);
+
+        // Never changed: the same one all along
+        $plain = $this->createTest(['status' => Test::STATUS_RUNNING]);
+        $always = ['from' => 0, 'to' => PHP_INT_MAX, 'shares' => ['control' => 50, 'variant' => 50]];
+        $this->assertSame([$always], $plugin->activity->splitsOf($plain));
     }
 
     public function testAddingOrRemovingAGoalIsOnlyTheGoalsLine(): void
@@ -638,6 +643,9 @@ class HistoryIntegrationTest extends Unit
             'rulesQueued.999999991' => false,
             "winnerLooks.{$test->id}" => true,
             'winnerLooks.999999991' => false,
+            "crossChecks.{$test->id}" => true,
+            'crossChecks.999999991' => false,
+            'pageChanges.999999991' => false,
             'someoneElses.999999991' => true,
         ];
         foreach (array_keys($keys) as $key) {

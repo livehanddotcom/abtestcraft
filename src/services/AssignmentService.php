@@ -243,6 +243,9 @@ class AssignmentService extends Component
             $visitorId !== null
             && VisitorRecord::find()->where(['testId' => $test->id, 'visitorId' => $visitorId])->exists()
         ) {
+            if ($this->isReportingJoin) {
+                ABTestCraft::getInstance()->tracking->forgetMissedVisitor($test, $variant, $visitorId);
+            }
             return $variant;
         }
 
@@ -309,7 +312,7 @@ class AssignmentService extends Component
         if ($tracking->recordNewVisitor($test, $variant)) {
             ABTestCraft::getInstance()->segments->recordNewVisitor($test, $variant, $groups);
             if ($wasMissed) {
-                $tracking->recordMissedVisitor($test, $variant);
+                $tracking->recordMissedVisitor($test, $variant, $record->visitorId);
             }
             return;
         }

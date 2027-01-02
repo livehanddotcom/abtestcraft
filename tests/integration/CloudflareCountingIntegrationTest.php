@@ -482,11 +482,12 @@ final class CloudflareCountingIntegrationTest extends Unit
             $this->assertTrue($answer['json']['success']);
             $this->assertSame(1, $this->convertedVisitors($this->test, $goal));
             $this->assertSame([++$before[0], $before[1]], $this->counted(), 'Nobody has seen a view of theirs yet');
+            // (R57-O3-1: of those whose report never comes, only such are known of)
+            $this->assertSame(['control' => 0, 'variant' => 1], $this->missed());
             $this->join($copy, cookies: $cookies);
             $this->assertSame([$before[0], ++$before[1]], $this->counted());
+            $this->assertSame(['control' => 0, 'variant' => 0], $this->missed(), 'It was only late');
         }
-        // (R57-O3-1: of those whose report never comes, only such are known of)
-        $this->assertSame(['control' => 0, 'variant' => 2], $this->missed());
 
         // Someone who isn't in a test, and someone who made it up
         $made = ["_abtestcraft_{$this->test->siteId}_{$this->test->handle}" => 'variant.000000000000'];

@@ -336,6 +336,7 @@ class TestsController extends Controller
                 }
                 if ($deleted === 0) {
                     ABTestCraft::getInstance()->stats->rememberPageChanges($test);
+                    ABTestCraft::getInstance()->stats->rememberCrossChecks($test);
                 }
                 $db->createCommand()
                     ->delete('{{%abtestcraft_visitor_goals}}', [

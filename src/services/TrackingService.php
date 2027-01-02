@@ -33,7 +33,10 @@ class TrackingService extends Component
     /** Visitor goal slot for a visitor's first conversion of any goal type */
     public const ANY_GOAL = '*';
 
-    /** In a daily stats row, where others have a goal's type: its visitors were missed (recordMissedVisitor()) */
+    /**
+     * Where others have a goal's type: in a daily stats row, its visitors were missed when they came; in a visitor's
+     * goals, this one was (recordMissedVisitor())
+     */
     public const MISSED = 'missed';
 
     private const COUNTER_COLUMNS = ['impressions', 'conversions', 'visitors', 'convertedVisitors'];
@@ -81,15 +84,47 @@ class TrackingService extends Component
     /**
      * A visitor who has just been counted was missed when they came: their browser put them in the test, and its report
      * of that didn't get here. They're known only as they came back or reached a goal. Others who were missed did
-     * neither, and nobody knows of them (StatsService::withNeverCounted()).
+     * neither, and nobody knows of them. So a version whose visitors are missed seems to convert better than it does,
+     * unless those found later can be told from the others (ConvertedVisitors).
      */
-    public function recordMissedVisitor(Test $test, string $variant): void
+    public function recordMissedVisitor(Test $test, string $variant, string $visitorId): void
     {
+        $testId = (int) $test->id;
         try {
-            $this->incrementDailyStat((int) $test->id, $variant, self::MISSED, 'visitors');
+            if (!$this->claimConversionSlot($testId, $visitorId, self::MISSED)) {
+                return;
+            }
+            try {
+                $this->incrementDailyStat($testId, $variant, self::MISSED, 'visitors');
+            } catch (\Throwable $e) {
+                $this->releaseConversionSlot($testId, $visitorId, self::MISSED);
+                throw $e;
+            }
         } catch (\Throwable $e) {
             Craft::error(
                 "Failed to note a missed visitor for test '{$test->handle}': " . $e->getMessage(),
+                __METHOD__
+            );
+        }
+    }
+
+    /**
+     * The report of someone who was missed has come after all. They had clicked on before it was through, so what they
+     * did next got here first.
+     */
+    public function forgetMissedVisitor(Test $test, string $variant, string $visitorId): void
+    {
+        $slot = ['testId' => (int) $test->id, 'visitorId' => $visitorId, 'goalType' => self::MISSED];
+        try {
+            $marks = '{{%abtestcraft_visitor_goals}}';
+            $noted = (new Query())->select(['dateCreated'])->from($marks)->where($slot)->scalar();
+            $date = is_string($noted) ? DateTimeHelper::toDateTime($noted) : false;
+            if ($date && Db::delete($marks, $slot) > 0) {
+                $this->decrementDailyStat((int) $test->id, $variant, self::MISSED, 'visitors', $date);
+            }
+        } catch (\Throwable $e) {
+            Craft::error(
+                "Failed to take back a missed visitor for test '{$test->handle}': " . $e->getMessage(),
                 __METHOD__
             );
         }
@@ -279,7 +314,7 @@ class TrackingService extends Component
         $date = DateTimeHelper::toDateTime($slots[$conversionType]) ?: new DateTime();
 
         // "Any goal" goes too when this was the visitor's only goal
-        $others = array_diff(array_keys($slots), [$conversionType, self::ANY_GOAL]);
+        $others = array_diff(array_keys($slots), [$conversionType, self::ANY_GOAL, self::MISSED]);
         $anyDate = ($others === [] && isset($slots[self::ANY_GOAL]))
             ? DateTimeHelper::toDateTime($slots[self::ANY_GOAL])
             : null;

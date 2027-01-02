@@ -1284,6 +1284,32 @@ class CommerceIntegrationTest extends Unit
         $this->assertSame(1, $this->events($test), 'Counted once, not twice');
     }
 
+    /** That someone was missed when they came isn't a goal. And it's still so without their order. */
+    public function testCancellingTheOnlyOrderOfSomeoneWhoWasMissedTakesBackTheBuyer(): void
+    {
+        $cancelled = $this->createStatus();
+        ABTestCraft::getInstance()->getSettings()->excludedOrderStatuses = [$cancelled->uid];
+        $test = $this->createTest();
+        [$cookie, $value] = ABTestCraft::getInstance()->assignment->cookieOf($test, 'variant');
+        $_COOKIE = ['_abtestcraft_vid' => $this->visitorId, $cookie => $value] + $_COOKIE;
+        $order = $this->createCart(30.0);
+        try {
+            $this->complete($order);
+        } finally {
+            unset($_COOKIE[$cookie]);
+        }
+        $counts = fn(): array => [
+            $this->buyers($test),
+            $this->buyers($test, TrackingService::ANY_GOAL),
+            ABTestCraft::getInstance()->stats->getSummaryStats($test)['missedVisitors']['variant'],
+        ];
+        $this->assertSame([1, 1, 1], $counts());
+
+        $this->changeStatus($order, $cancelled);
+
+        $this->assertSame([0, 0, 1], $counts());
+    }
+
     /**
      * R11-C2: a paused test hasn't ended. A refund or a cancellation made
      * while it's paused applies (it happens once, so it was lost for good).

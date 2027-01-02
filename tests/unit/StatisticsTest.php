@@ -106,44 +106,6 @@ class StatisticsTest extends Unit
         $this->assertNull(Statistics::sampleRatioMismatchPValue(0, 100, 100));
     }
 
-    /**
-     * R58-C3-2: if only the split says how many visitors each version had, a difference is as sure as the conversions
-     * alone are far from that split
-     */
-    public function testPValueOfADifferenceIfOnlyTheSplitSaysHowManyVisitorsThereWere(): void
-    {
-        foreach ([[100, 125], [4900, 5100], [7800, 8000], [10, 20]] as [$original, $variant]) {
-            $counted = Statistics::chiSquaredPValue(Statistics::chiSquared2x2(10000, $original, 10000, $variant));
-            $bySplit = Statistics::pValueBySplit($counted, ($original + $variant) / 20000);
-
-            $conversions = Statistics::goodnessOfFitPValue([$original, $variant], [1, 1]);
-            $this->assertEqualsWithDelta($conversions, $bySplit, 1e-6, "$original and $variant");
-            $this->assertGreaterThan($counted, $bySplit);
-        }
-        // 99.5% sure if 10,000 had been counted in each, but 5,100 against 4,900 are only 95.4%
-        $counted = Statistics::chiSquaredPValue(Statistics::chiSquared2x2(10000, 4900, 10000, 5100));
-        $this->assertEqualsWithDelta(0.0047, $counted, 1e-4);
-        $this->assertEqualsWithDelta(0.0455, Statistics::pValueBySplit($counted, 0.5), 1e-4);
-
-        // Nothing to allow for: no difference, no conversions, or nothing but chance as everyone converts
-        $this->assertSame([1.0, 0.0], [Statistics::pValueBySplit(1.0, 0.5), Statistics::pValueBySplit(0.0, 0.5)]);
-        $this->assertEqualsWithDelta(0.03, Statistics::pValueBySplit(0.03, 0.0), 1e-6);
-        $this->assertSame(1.0, Statistics::pValueBySplit(0.03, 1.0));
-        // As sure as can be stays so
-        $this->assertLessThan(1e-50, Statistics::pValueBySplit(1e-200, 0.5));
-    }
-
-    public function testARatioAllowsForTheSplitsOwnChance(): void
-    {
-        $numbers = [1800, 1000, 1800, 850, 0.056];
-        $this->assertGreaterThan(20000, Statistics::mixtureSprtRatio(...$numbers));
-        $this->assertEqualsWithDelta(67, Statistics::mixtureSprtRatio(...[...$numbers, true]), 1);
-        // Hardly any difference if few convert
-        $few = [18000, 180, 18000, 120, 0.001];
-        $ratio = Statistics::mixtureSprtRatio(...[...$few, true]) / Statistics::mixtureSprtRatio(...$few);
-        $this->assertEqualsWithDelta(1, $ratio, 0.06);
-    }
-
     public function testProportionInterval(): void
     {
         // Wilson score interval: not centred on the rate

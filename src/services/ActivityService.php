@@ -518,50 +518,49 @@ class ActivityService extends Component
     }
 
     /**
-     * The traffic split on some days by the site's clock: each version's share in percent. On average, if it was
-     * changed that day.
+     * Each traffic split a test has had, the one of now first
      *
-     * @param string[] $dates
-     * @param bool $onlyWholeDays Whether to leave out the days it was changed on
-     * @return array<string, array<string, float>> By date, without those the history doesn't tell it of
+     * @return non-empty-array<array{from: int, to: int, shares: array<string, int>|null}> From its first second to the
+     *     next one's, and each version's share in percent: null if the history doesn't tell
      */
-    public function splitsOn(Test $test, array $dates, bool $onlyWholeDays = false): array
+    public function splitsOf(Test $test): array
     {
-        // Each split with its first and last second, the last one first
         $splits = [];
         $to = PHP_INT_MAX;
         $shares = $test->getTrafficShares();
         $versions = array_keys($shares);
         foreach ($this->changesSinceStart($test, self::TRAFFIC_SPLIT) as [$at, $change]) {
-            $splits[] = [$at->getTimestamp(), $to, $shares];
+            $splits[] = ['from' => $at->getTimestamp(), 'to' => $to, 'shares' => $shares];
             $to = $at->getTimestamp();
             // "50% original, 30% variant A, 20% variant B" (describeSettings())
             preg_match_all('/(\d+)%/', (string) ($change['from'] ?? ''), $before);
             $isKnown = count($before[1]) === count($versions);
             $shares = $isKnown ? array_combine($versions, array_map('intval', $before[1])) : null;
         }
-        $splits[] = [0, $to, $shares];
-        $last = (($test->isCompleted() ? $test->endedAt : null) ?? new DateTime())->getTimestamp();
+        $splits[] = ['from' => 0, 'to' => $to, 'shares' => $shares];
 
+        return $splits;
+    }
+
+    /**
+     * The traffic split on some days, by the site's clock
+     *
+     * @param string[] $dates
+     * @return array<string, array<string, int>> By date, without the days it was changed on and those the history
+     *     doesn't tell it of
+     */
+    public function splitsOn(Test $test, array $dates): array
+    {
+        $splits = $this->splitsOf($test);
         $found = [];
         foreach ($dates as $date) {
             $midnight = new DateTime($date, SiteTime::zone());
-            $start = $midnight->getTimestamp();
-            $end = $midnight->modify('+1 day')->getTimestamp();
-            // Today, or the day it ended
-            $end = $last > $start ? min($end, $last) : $end;
-            $sums = array_fill_keys($versions, 0);
-            foreach ($splits as [$from, $to, $shares]) {
-                $seconds = max(0, min($end, $to) - max($start, $from));
-                $isPart = $seconds > 0 && $seconds < $end - $start;
-                if (($seconds > 0 && $shares === null) || ($isPart && $onlyWholeDays)) {
-                    continue 2;
-                }
-                foreach ($versions as $version) {
-                    $sums[$version] += $seconds * ($shares[$version] ?? 0);
+            [$start, $end] = [$midnight->getTimestamp(), $midnight->modify('+1 day')->getTimestamp()];
+            foreach ($splits as ['from' => $from, 'to' => $to, 'shares' => $shares]) {
+                if ($shares !== null && $from <= $start && $to >= $end) {
+                    $found[$date] = $shares;
                 }
             }
-            $found[$date] = array_map(fn(int $sum): float => round($sum / ($end - $start), 2), $sums);
         }
 
         return $found;
