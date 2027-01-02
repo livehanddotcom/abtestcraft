@@ -878,7 +878,8 @@ class StatsService extends Component
      *   visitors came then who hardly ever convert, most of them got the same version.)
      *
      * Once visitors were missed, it's asked from then on. What made a winner can be gone by now, and the winner still
-     * be called.
+     * be called. And an ended test is asked like any other: a version that didn't know of this can have judged it, or
+     * none did while it ran.
      *
      * @param array<string, mixed>|null $revenue As buildRevenue() has it, if the test is judged on that
      * @param array<string, int> $visitors Versions still taking new visitors
@@ -896,16 +897,10 @@ class StatsService extends Component
         string $storedLooks,
         string $question,
     ): array {
-        $wasAsked = fn(string $check): bool => self::readLooks($storedLooks, "$question|$check") !== null;
+        $wasAsked = self::readLooks($storedLooks, $question . '|' . self::AMONG_COUNTED) !== null;
         // (The report of each can have come after all)
-        $isMissed = array_sum($missed) > 0
-            && ($wasAsked(self::AMONG_COUNTED) || self::isMissedUnevenly($visitors, $missed));
-        // (A test that had ended before this was asked keeps its result. Nothing was stored of it before 1.10.0)
-        $mayAsk = !$test->isCompleted()
-            || ($storedLooks !== '' && self::readLooks($storedLooks, $question) === null);
-        $isChanged = ($mayAsk || $wasAsked(self::BY_SPLIT))
-            && ABTestCraft::getInstance()->activity->hasSplitChanged($test);
-        if (!$isMissed && !$isChanged) {
+        $isMissed = array_sum($missed) > 0 && ($wasAsked || self::isMissedUnevenly($visitors, $missed));
+        if (!$isMissed && !ABTestCraft::getInstance()->activity->hasSplitChanged($test)) {
             return [];
         }
         $converted = $revenue === null
@@ -946,9 +941,13 @@ class StatsService extends Component
     }
 
     /**
-     * Whether a result holds in another comparison: what it says of a variant is clear there, too. If that's the
-     * winner, no other variant is clearly better than it there. (Another can be ahead of it by chance: of two that are
-     * equally good, each comparison can have another first.)
+     * Whether a result holds in another comparison:
+     *
+     * - What it says of a variant is clear there, too. If that's the winner, no other variant is clearly better than it
+     *   there. (Another can be ahead of it by chance: of two that are equally good, each comparison can have another
+     *   first.)
+     * - Without a winner, it says that the others don't clearly differ from the original. They don't there, either: one
+     *   that's 20% better can look the same as the original while its visitors are newer.
      *
      * @param array<string, bool> $claims The winner, or those that do worse: whether the result says it does better
      * @param array<string, array{p: float, better: bool}> $theirs Each variant against the original there
@@ -974,7 +973,7 @@ class StatsService extends Component
             }
         }
 
-        return true;
+        return in_array(true, $claims, true) || array_diff($differing, array_keys($claims)) === [];
     }
 
     /**
@@ -1004,21 +1003,27 @@ class StatsService extends Component
         if ($stats['crossChecks'] !== []) {
             ABTestCraft::getInstance()->state->add(
                 self::CROSS_CHECKS_KEY . $test->id,
-                (string) json_encode([$question => [$stats['crossChecks'], $stats['unconfirmed']]])
+                (string) json_encode([self::keptFor($question) => [$stats['crossChecks'], $stats['unconfirmed']]])
             );
         }
     }
 
     /**
      * @return array{array<string, bool>, string[]}|null Whether its result holds in each, and the variants beside the
-     *     winner that aren't clear. Null if nothing was kept, or only for another goal.
+     *     winner that aren't clear. Null if nothing was kept, or only for another goal or threshold.
      */
     private function keptCrossChecks(Test $test, string $question): ?array
     {
         $kept = ABTestCraft::getInstance()->state->get(self::CROSS_CHECKS_KEY . $test->id);
-        $said = json_decode((string) $kept, true)[$question] ?? null;
+        $said = json_decode((string) $kept, true)[self::keptFor($question)] ?? null;
 
         return is_array($said) && isset($said[0], $said[1]) ? $said : null;
+    }
+
+    /** What's kept tells of no other result than the one there was: at another threshold, another variant can win */
+    private static function keptFor(string $question): string
+    {
+        return "$question|" . ABTestCraft::getInstance()->getSettings()->significanceThreshold;
     }
 
     /**
@@ -1481,7 +1486,7 @@ class StatsService extends Component
                 . ($changedAt !== null ? ' on ' . SiteTime::at($changedAt)->format('M j') : '') . ', so one version '
                 . "has more of the latest visitors. They've had less time to convert, and can be different people from "
                 . 'the first ones. With the visitors from before and after the change compared separately, the result '
-                . "isn't clear.",
+                . "isn't the same.",
                 'advice' => 'Let the test run on until it is.'];
         }
 

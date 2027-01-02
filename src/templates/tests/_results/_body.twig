@@ -581,7 +581,7 @@
                             {% elseif stats.isNearMiss %}
                                 There was no clear winner on {{ goalName }}. {{ nearText }} but a winner needed {{ neededPct }}.
                             {% else %}
-                                {% if offText %}{{ offText }}. {% endif %}{% if offText and othersLeft < 2 %}The original is the safe choice.{% elseif offText %}There was no significant difference on {{ goalName }} between the others, so any of those is a reasonable choice.{% else %}There was no significant difference on {{ goalName }}, so {{ isMulti ? 'any version' : 'either version' }} is a reasonable choice.{% endif %}
+                                {% if offText %}{{ offText }}. {% endif %}{% if offText and othersLeft < 2 %}The original is the safe choice.{% elseif offText %}There was no significant difference on {{ goalName }} between the others{% if not doubt %}, so any of those is a reasonable choice{% endif %}.{% else %}There was no significant difference on {{ goalName }}{% if not doubt %}, so {{ isMulti ? 'any version' : 'either version' }} is a reasonable choice{% endif %}.{% endif %}
                             {% endif %}
                             {% if recordedText %}{{ recordedText }} ({{ confidencePct }}% confidence).{% endif %}
                         {% else %}
@@ -679,8 +679,8 @@
                             {{ worseText|replace({' than it': ' than the original'}) }} on {{ goalName }}.
                             {% if not stats.isNearMiss and othersLeft > 1 %}There's no measurable difference between the others.{% endif %}
                         {% elseif offText %}
-                            {{ offText }}. {% if othersLeft < 2 %}The original is the safe choice.{% elseif not stats.isNearMiss %}Any of the others is a reasonable choice: none made a measurable difference to {{ goalMeasure }}.{% endif %}
-                        {% elseif not stats.isNearMiss %}
+                            {{ offText }}. {% if othersLeft < 2 %}The original is the safe choice.{% elseif not stats.isNearMiss and not doubt %}Any of the others is a reasonable choice: none made a measurable difference to {{ goalMeasure }}.{% endif %}
+                        {% elseif not stats.isNearMiss and not doubt %}
                             {{ isMulti ? 'Any version is a reasonable choice: no variant made a measurable difference to ' ~ goalMeasure : 'Either version is a reasonable choice: the change didn\'t make a measurable difference to ' ~ goalMeasure }}.{% if goalName == 'any goal' and test.getGoals()|length > 1 %} Single goals can still differ: see “Results by goal” below.{% endif %}
                         {% endif %}
                     </p>

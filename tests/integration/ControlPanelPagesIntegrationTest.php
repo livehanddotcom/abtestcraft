@@ -672,8 +672,8 @@ class ControlPanelPagesIntegrationTest extends Unit
 
         $now = $text();
         $this->assertStringContainsString("don't act on this result yet. The traffic split was changed on ", $now);
-        $this->assertStringContainsString("the result isn't clear. Let the test run on until it is.", $now);
-        $this->assertStringContainsString("the result isn't clear. Until it is, a winner chosen now may be the wrong one.", $now);
+        $this->assertStringContainsString("the result isn't the same. Let the test run on until it is.", $now);
+        $this->assertStringContainsString("the result isn't the same. Until it is, a winner chosen now may be the wrong one.", $now);
         $this->assertStringNotContainsString('safe to act on', $now);
         $this->assertStringContainsString("This test's groups aren't compared. The traffic split was changed, so", $now);
         $this->assertStringContainsString('Mobile 20,000 / 20,000 10% 12.5% +25% Not compared', $now);
@@ -684,6 +684,42 @@ class ControlPanelPagesIntegrationTest extends Unit
         $now = $text();
         $this->assertStringContainsString("Don't rely on this result. The traffic split was changed on ", $now);
         $this->assertStringNotContainsString('Let the test run on', $now);
+    }
+
+    /**
+     * The variant does 20% better, and looks the same as the original, as most of its visitors are from after the change:
+     * "Either version is a reasonable choice"
+     */
+    public function testAfterAChangedSplitNoDifferenceCanBeWrongToo(): void
+    {
+        $name = '000 Changed split ' . StringHelper::randomString(4);
+        $test = $this->createTest(['name' => $name, 'startedAt' => '-20 days', 'primaryGoalType' => Goal::TYPE_FORM]);
+        $test->getFirstVariant()->trafficShare = 10;
+        StoredResults::changeSplit($test, 50, '-5 days');
+        $add = function (string $at, array $original, array $variant) use ($test): void {
+            StoredResults::add($test, Test::VARIANT_CONTROL, $original, $at, Goal::TYPE_FORM);
+            StoredResults::add($test, Test::VARIANT_VARIANT, $variant, $at, Goal::TYPE_FORM);
+        };
+        $text = fn(string $html): string => (string) preg_replace('/\s+/', ' ', html_entity_decode(strip_tags($html), ENT_QUOTES));
+        $add('-8 days', [36000, 4320], [4000, 576]);
+        $add('-1 day', [16000, 1280], [16000, 1536]);
+
+        $now = $text($this->results($test));
+        $this->assertStringContainsString('No significant difference', $now);
+        $this->assertStringContainsString("Don't rely on this result yet. The traffic split was changed on ", $now);
+        $this->assertStringContainsString("the result isn't the same. Let the test run on until it is.", $now);
+        $this->assertStringNotContainsString('reasonable choice', $now);
+        $list = $this->page('tests/index', ['status' => 'all']);
+        Craft::$app->getView()->setTemplateMode(View::TEMPLATE_MODE_CP);
+        foreach ([$list, (string) (new TestsWidget())->getBodyHtml()] as $html) {
+            $this->assertMatchesRegularExpression("/{$name}.{0,1500}The traffic split was changed\. Check the results before acting\./", $text($html));
+        }
+
+        $ended = ['status' => Test::STATUS_COMPLETED, 'endedAt' => Db::prepareDateForDb(new DateTime())];
+        Db::update('{{%abtestcraft_tests}}', $ended, ['id' => $test->id]);
+        $now = $text($this->results($test));
+        $this->assertStringContainsString("There was no significant difference on form submissions. ", $now);
+        $this->assertStringContainsString("Don't rely on this result. The traffic split was changed on ", $now);
     }
 
     public function testTheListAndWidgetExplainAnUnreliableResultBeforeThePlannedSample(): void
@@ -1339,9 +1375,25 @@ class ControlPanelPagesIntegrationTest extends Unit
         $html = $results();
         $this->assertSame([], $stats()['clearlyWorse']);
         $this->assertStringContainsString('The safety guardrail switched off Variant A for converting much worse', $html);
-        $this->assertStringContainsString('Any of the others is a reasonable choice', $html);
         preg_match('/^- ' . $name . ' .*/m', (string) ABTestCraft::getInstance()->notifications->buildWeeklySummary(), $line);
         $this->assertStringContainsString('no significant difference between the versions still in the test. The safety guardrail switched off Variant A', $line[0] ?? '');
+
+        // (Nothing is, as long as the result is in doubt: Variant B has no form submissions)
+        $end = fn(array $how) => Db::update('{{%abtestcraft_tests}}', $how, ['id' => $test->id]);
+        $running = ['status' => Test::STATUS_RUNNING, 'endedAt' => null];
+        $ended = ['status' => Test::STATUS_COMPLETED, 'endedAt' => Db::prepareDateForDb(new DateTime())];
+        foreach ([false, true] as $isFine) {
+            if ($isFine) {
+                $this->insertStats($test, (new DateTime())->format('Y-m-d'), 'variant2', Goal::TYPE_FORM, 0, 4790);
+            }
+            $this->assertSame($isFine, $stats()['doubt'] === null);
+            $this->assertSame($isFine, str_contains($results(), 'Any of the others is a reasonable choice'));
+            $end($ended);
+            $html = $results();
+            $this->assertStringContainsString('There was no significant difference on any goal between the others', $html);
+            $this->assertSame($isFine, str_contains($html, 'between the others, so any of those is a reasonable choice.'));
+            $end($running);
+        }
     }
 
     /** R24-M-2: ended by the guardrail on its third day, "this difference may be chance" stood above "very unlikely to be" */

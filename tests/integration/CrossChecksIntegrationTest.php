@@ -615,6 +615,66 @@ class CrossChecksIntegrationTest extends Unit
         ];
     }
 
+    /**
+     * That none of them clearly differs has to be so there, too. A variant that does 20% better looks the same as the
+     * original while its visitors are newer, and the results said that either one is a reasonable choice.
+     *
+     * @dataProvider testsWithoutAWinner
+     * @param int[] $before Each variant's share until the split was changed, and since
+     * @param int[] $since
+     * @param array<string, array<int[]>> $days
+     * @param string[] $worse
+     */
+    public function testThatNoneDiffersHasToBeSoByEachSplitToo(
+        array $before,
+        array $since,
+        array $days,
+        array $worse,
+        bool $holds,
+    ): void {
+        $test = $this->createTest(count($before));
+        foreach (array_values($test->getVariants()) as $i => $variant) {
+            $variant->trafficShare = $before[$i];
+        }
+        $shares = array_combine(array_slice(Variant::KEYS, 0, count($since)), $since);
+        StoredResults::changeSplit($test, $shares, '-6 days');
+        $this->addResults($test, $days);
+
+        $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
+
+        $this->assertSame([true, null, $worse], [$stats['verdictReady'], $stats['winner'], $stats['clearlyWorse']]);
+        $this->assertSame(['split' => $holds], $stats['crossChecks']);
+        $this->assertSame($holds ? null : 'splitChanged', $stats['doubt']['reason'] ?? null);
+    }
+
+    /** @return array<string, array<mixed>> */
+    public static function testsWithoutAWinner(): array
+    {
+        return [
+            // 12% of those who came before have converted by now, 8% of the others. 20% more of the variant's
+            'the variant does better, and its visitors are newer' => [[10], [50], [
+                '-10 days' => [[9000, 1080], [1000, 144]],
+                '-2 days' => [[4000, 320], [4000, 384]],
+            ], [], false],
+            '20% fewer, and they are older' => [[50], [10], [
+                '-10 days' => [[4000, 480], [4000, 384]],
+                '-2 days' => [[9000, 720], [1000, 64]],
+            ], [], false],
+            'they are the same' => [[10], [50], [
+                '-10 days' => [[9000, 900], [1000, 100]],
+                '-2 days' => [[4000, 392], [4000, 396]],
+            ], [], true],
+            'one variant does worse, and the other one better' => [[20, 20], [40, 40], [
+                '-10 days' => [[12000, 1440], [4000, 320], [4000, 580]],
+                '-2 days' => [[4000, 320], [8000, 430], [8000, 770]],
+            ], [self::VARIANT], false],
+            'one variant does worse, and the other one the same' => [[20, 20], [40, 40], [
+                '-10 days' => [[12000, 1200], [4000, 300], [4000, 405]],
+                '-2 days' => [[4000, 400], [8000, 600], [8000, 790]],
+            ], [self::VARIANT], true],
+        ];
+    }
+
     /** A split that the history doesn't tell: those who came by it are left out */
     public function testWhoCameByASplitNobodyKnowsIsLeftOut(): void
     {
@@ -641,45 +701,65 @@ class CrossChecksIntegrationTest extends Unit
     // Tests that have ended
     // ========================================
 
-    /** One that had ended before this was asked keeps the result people have read */
-    public function testATestThatHadEndedKeepsItsResult(): void
+    /**
+     * An ended test's result is worked out again, by what's asked now: its winner can have been called by a version that
+     * didn't ask this. Or it was never judged while it ran, as it ended with too few visitors for the Minimum Detectable
+     * Effect there was then.
+     *
+     * @dataProvider endedTests
+     * @param array<string, array<int[]>> $days
+     */
+    public function testTheResultOfAnEndedTestHasToHoldToo(string $judged, array $days, bool $holds): void
     {
         $plugin = ABTestCraft::getInstance();
-        $ended = [];
-        foreach (['before the update' => null, 'since' => false, 'before 1.10.0' => null] as $when => $holds) {
-            $test = $this->createTest();
-            StoredResults::changeSplit($test, 10, '-6 days');
-            $this->addResults($test, [
-                '-10 days' => [[4000, 480], [4000, 480]], '-2 days' => [[9000, 720], [1000, 80]],
-            ]);
-            if ($when !== 'before 1.10.0') {
-                $plugin->stats->getSummaryStats($test);
-            }
-            if ($when === 'before the update') {
-                $this->forgetLooks($test, '*|split');
-            }
-            TestRecord::updateAll(['status' => Test::STATUS_COMPLETED], ['id' => $test->id]);
-            $test = $plugin->tests->getTestById((int) $test->id);
+        $test = $this->createTest();
+        StoredResults::changeSplit($test, 10, '-6 days');
+        $this->addResults($test, $days);
+        $settings = $plugin->getSettings();
+        $settings->minimumDetectableEffect = $judged === 'never' ? .02 : .25;
+        $this->assertSame($judged !== 'never', $plugin->stats->getSummaryStats($test)['verdictReady']);
+        $settings->minimumDetectableEffect = .25;
+        if ($judged === 'by an earlier version') {
+            $this->forgetLooks($test, '*|split');
+        }
+        $this->assertTrue($plugin->tests->completeTest($test, self::VARIANT));
+        $test = $plugin->tests->getTestById((int) $test->id);
 
-            $stats = $plugin->stats->getSummaryStats($test);
+        foreach (['', 'after cleanup'] as $when) {
+            if ($when !== '') {
+                $plugin->stats->rememberCrossChecks($test);
+                Db::delete('{{%abtestcraft_visitors}}', ['testId' => $test->id]);
+                Db::delete('{{%abtestcraft_visitor_goals}}', ['testId' => $test->id]);
+            }
+            $stats = $plugin->stats->getTestStats($test);
             $this->assertSame(
-                [self::VARIANT, $holds === null ? [] : ['split' => $holds]],
-                [$stats['winner'], $stats['crossChecks']],
+                [self::VARIANT, ['split' => $holds], $holds ? null : 'splitChanged'],
+                [$stats['winner'], $stats['crossChecks'], $stats['doubt']['reason'] ?? null],
                 $when
             );
-            $this->assertSame($holds === null, $plugin->stats->getTestStats($test)['breakdownDoubt'] === null, $when);
-            $ended[$when] = [$test, $stats];
+            $this->assertNotNull($stats['breakdownDoubt']);
+        }
+    }
+
+    /** @return array<string, array{string, array<string, array<int[]>>, bool}> */
+    public static function endedTests(): array
+    {
+        $days = [
+            'a wrong winner' => [
+                ['-10 days' => [[4000, 480], [4000, 480]], '-2 days' => [[9000, 720], [1000, 80]]], false,
+            ],
+            'a real one' => [
+                ['-10 days' => [[4000, 400], [4000, 560]], '-2 days' => [[9000, 630], [1000, 100]]], true,
+            ],
+        ];
+        $cases = [];
+        foreach ($days as $what => $case) {
+            foreach (['while it ran', 'by an earlier version', 'never'] as $judged) {
+                $cases["$what, judged: $judged"] = [$judged, ...$case];
+            }
         }
 
-        // Cleanup removes its visitors: what they said is kept
-        foreach ($ended as $when => [$test, $before]) {
-            $plugin->stats->rememberCrossChecks($test);
-            Db::delete('{{%abtestcraft_visitors}}', ['testId' => $test->id]);
-            Db::delete('{{%abtestcraft_visitor_goals}}', ['testId' => $test->id]);
-            $after = $plugin->stats->getSummaryStats($test);
-            $keys = ['crossChecks' => 0, 'doubt' => 0, 'winner' => 0];
-            $this->assertSame(array_intersect_key($before, $keys), array_intersect_key($after, $keys), $when);
-        }
+        return $cases;
     }
 
     /** Once it has ended it can still be judged on another goal: what cleanup kept doesn't tell of that one */
@@ -711,6 +791,35 @@ class CrossChecksIntegrationTest extends Unit
                 $this->assertSame([$winner, ['split' => $holds]], [$stats['winner'], $stats['crossChecks']], "$goal $when");
             }
             $test->primaryGoalType = null;
+        }
+    }
+
+    /** So can the threshold: at 95% it had no winner, so what cleanup kept says nothing of the one it has at 90% */
+    public function testWhatCleanupKeepsIsAboutTheThresholdOfThen(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $settings = $plugin->getSettings();
+        $test = $this->createTest();
+        StoredResults::changeSplit($test, 10, '-6 days');
+        $this->addResults($test, [
+            '-10 days' => [[4000, 436], [4000, 436]], '-2 days' => [[9000, 810], [1000, 90]],
+        ]);
+        $this->assertNull($plugin->stats->getSummaryStats($test)['winner']);
+        $this->assertTrue($plugin->tests->completeTest($test));
+        $test = $plugin->tests->getTestById((int) $test->id);
+
+        foreach (['', 'after cleanup'] as $when) {
+            if ($when !== '') {
+                $plugin->stats->rememberCrossChecks($test);
+                Db::delete('{{%abtestcraft_visitors}}', ['testId' => $test->id]);
+                Db::delete('{{%abtestcraft_visitor_goals}}', ['testId' => $test->id]);
+            }
+            foreach ([[.95, null, true], [.9, self::VARIANT, false]] as [$threshold, $winner, $holds]) {
+                $settings->significanceThreshold = $threshold;
+                $stats = $plugin->stats->getSummaryStats($test);
+                $this->assertSame([$winner, ['split' => $holds]], [$stats['winner'], $stats['crossChecks']], "$threshold $when");
+            }
+            $settings->significanceThreshold = .95;
         }
     }
 

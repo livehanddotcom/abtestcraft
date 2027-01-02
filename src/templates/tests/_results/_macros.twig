@@ -6,6 +6,8 @@
         Visitors aren't split as configured. Check the results before acting.
     {%- elseif (stats.doubt.reason ?? null) == 'missingGoal' -%}
         One version has no conversions for a goal. Check the results before acting.
+    {%- elseif (stats.doubt.reason ?? null) == 'splitChanged' -%}
+        The traffic split was changed. Check the results before acting.
     {%- endif -%}
 {% endmacro %}
 
