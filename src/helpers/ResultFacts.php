@@ -9,11 +9,13 @@ use craft\helpers\Json;
 use livehand\abtestcraft\ABTestCraft;
 use livehand\abtestcraft\models\Activity;
 use livehand\abtestcraft\models\Goal;
+use livehand\abtestcraft\services\ActivityService;
+use livehand\abtestcraft\services\TrackingService;
 
 /**
- * What a test's result depends on besides its numbers: its goals that are on, and what was changed about it while it
- * ran. Asked for in many places while a result is worked out, so they're read once for that, and for all the tests of a
- * list together (each test in the list took about six statements).
+ * What a test's result depends on besides its numbers: its goals that are on, what was changed about it while it ran,
+ * and each day's visitors if its traffic split was. Asked for in many places while a result is worked out, so they're
+ * read once for that, and for all the tests of a list together (each test in the list took about six statements).
  */
 final class ResultFacts
 {
@@ -25,6 +27,9 @@ final class ResultFacts
 
     /** @var array<int, array<array{at: string, changes: array<array<string, mixed>>}>>|null By test ID */
     private static ?array $changes = null;
+
+    /** @var array<int, array<array{date: string, variant: string, goalType: ?string, visitors: int|string}>>|null */
+    private static ?array $days = null;
 
     /**
      * Works out these tests' results: what's here is read once meanwhile, and forgotten afterwards
@@ -43,7 +48,7 @@ final class ResultFacts
         try {
             return $work();
         } finally {
-            self::$testIds = self::$goals = self::$changes = null;
+            self::$testIds = self::$goals = self::$changes = self::$days = null;
         }
     }
 
@@ -74,6 +79,48 @@ final class ResultFacts
         self::$changes ??= self::readChanges(self::$testIds);
 
         return self::$changes[$testId] ?? [];
+    }
+
+    /**
+     * How many visitors each version had on each day, for a test whose traffic split was changed. Those who were missed
+     * when they came are in rows of their own (TrackingService::MISSED) as well.
+     *
+     * @return array<array{date: string, variant: string, goalType: ?string, visitors: int|string}>
+     */
+    public static function days(int $testId): array
+    {
+        if (!in_array($testId, self::$testIds ?? [], true)) {
+            return self::readDays([$testId])[$testId] ?? [];
+        }
+        $hasOtherSplit = fn(int $id): bool => in_array(
+            ActivityService::TRAFFIC_SPLIT,
+            array_column(array_merge(...array_column(self::settingsChanges($id), 'changes')), 'label'),
+            true,
+        );
+        self::$days ??= self::readDays(array_filter(self::$testIds, $hasOtherSplit));
+
+        return self::$days[$testId] ?? [];
+    }
+
+    /**
+     * @param int[] $testIds
+     * @return array<int, array<array{date: string, variant: string, goalType: ?string, visitors: int|string}>>
+     */
+    private static function readDays(array $testIds): array
+    {
+        $rows = (new Query())
+            ->select(['testId', 'date', 'variant', 'goalType', 'visitors' => 'SUM([[visitors]])'])
+            ->from('{{%abtestcraft_daily_stats}}')
+            ->where(['testId' => $testIds])
+            ->andWhere(['or', ['goalType' => null], ['goalType' => TrackingService::MISSED]])
+            ->groupBy(['testId', 'date', 'variant', 'goalType'])
+            ->all();
+        $found = [];
+        foreach ($rows as $row) {
+            $found[(int) $row['testId']][] = $row;
+        }
+
+        return $found;
     }
 
     /**

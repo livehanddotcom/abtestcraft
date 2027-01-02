@@ -225,6 +225,8 @@ class HistoryIntegrationTest extends Unit
             '2026-11-20' => $shares(46.67, 26.67, 26.67),
         ];
         $this->assertEquals($expected, $plugin->activity->splitsOn($test, array_keys($expected)));
+        $wholeDays = array_diff_key($expected, array_flip(['2026-11-12', '2026-11-17', '2026-11-20']));
+        $this->assertEquals($wholeDays, $plugin->activity->splitsOn($test, array_keys($expected), true));
 
         // Today is as long as it has lasted
         $running = $this->createTest(['status' => Test::STATUS_RUNNING]);

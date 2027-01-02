@@ -1214,9 +1214,9 @@ class AgencyWorkflowIntegrationTest extends Unit
 
     /**
      * R21-S1: the traffic split changed while the test ran, as when a careful start goes to 50/50: only the days since
-     * are compared with it, and the winner is applied
+     * are compared with it, those before with the one from before, and the winner is applied
      */
-    public function testAChangedSplitIsComparedFromTheDayAfter(): void
+    public function testAChangedSplitDoesntKeepAWinnerBack(): void
     {
         $test = $this->createTest(['whenWinnerFound' => Test::WINNER_SERVE]);
         $today = ['testId' => $test->id, 'date' => (new DateTime())->format('Y-m-d')];

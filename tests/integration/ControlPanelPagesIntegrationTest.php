@@ -569,6 +569,43 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString('known of later: Original 0 / Variant 500', ABTestCraft::getInstance()->diagnostics->build($test));
     }
 
+    /** Each day is compared with the split it had, and the numbers are those of all of them together */
+    public function testResultsWithASampleRatioMismatchFromBeforeTheSplitWasChanged(): void
+    {
+        $changes = [
+            1 => ['50% original, 50% variant', '25% original, 75% variant',
+                '57.9% of visitors saw the variant, but by the traffic split of each day it should be 60.5%.'],
+            2 => ['50% original, 25% variant A, 25% variant B', '25% original, 50% variant A, 25% variant B',
+                'The split is Original 42.1%, Variant A 31.6%, Variant B 26.3%, but by the traffic split of each day it '
+                . 'should be Original 39.5%, Variant A 35.5%, Variant B 25%.'],
+        ];
+        $days = ['-9 days' => [3000, 2500], '-2 days' => [1000, 3000]];
+        $ofSeveral = ['-9 days' => [3000, 1000, 1500], '-2 days' => [1000, 2000, 1000]];
+        foreach ($changes as $variants => [$from, $to, $text]) {
+            $test = $this->createTest(['startedAt' => '-10 days']);
+            if ($variants === 2) {
+                TestVariants::add($test->id, $test->getVariants()[0]->entryId, share: 25, key: 'variant2');
+            }
+            $share = ['trafficShare' => $variants === 2 ? 50 : 75];
+            Db::update('{{%abtestcraft_variants}}', $share, ['testId' => $test->id, 'key' => 'variant']);
+            ABTestCraft::getInstance()->variants->forget((int) $test->id);
+            $test = ABTestCraft::getInstance()->tests->getTestById((int) $test->id);
+            $change = ['label' => 'Traffic split', 'from' => $from, 'to' => $to];
+            $item = ABTestCraft::getInstance()->activity->record($test, Activity::TYPE_SETTINGS, ['changes' => [$change]]);
+            $at = Db::prepareDateForDb(new DateTime('-5 days'));
+            Db::update('{{%abtestcraft_activity}}', ['eventAt' => $at], ['id' => $item->id]);
+            foreach ($variants === 2 ? $ofSeveral : $days as $day => $visitors) {
+                foreach ($visitors as $i => $count) {
+                    $version = array_keys($test->getTrafficShares())[$i];
+                    $this->insertStats($test, SiteTime::date(new DateTime($day)), $version, null, $count, intdiv($count, 10));
+                }
+            }
+
+            $html = preg_replace('/\s+/', ' ', html_entity_decode($this->results($test), ENT_QUOTES));
+            $this->assertStringContainsString($text, (string) $html);
+        }
+    }
+
     /**
      * R21-S1: "safe to act on" stood beside the red warning about the split, or about a version without conversions,
      * and the list, the widget and the link for clients said nothing

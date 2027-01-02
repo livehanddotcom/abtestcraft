@@ -392,7 +392,7 @@ class PerVisitorStatsIntegrationTest extends Unit
         $srm = ABTestCraft::getInstance()->stats->getTestStats($test)['srm'];
         $this->assertTrue($srm['detected']);
         $this->assertSame(40.0, $srm['actualVariantPercent']);
-        $this->assertSame(50, $srm['expectedVariantPercent']);
+        $this->assertSame(50.0, $srm['expectedVariantPercent']);
 
         // The same numbers match a 40% split
         $test->getFirstVariant()->trafficShare = 40;
@@ -657,6 +657,64 @@ class PerVisitorStatsIntegrationTest extends Unit
                 '-10 days' => [[4500, 450, 45], [1460, 160, 55]],
                 '-6 days' => [[1000, 100, 10], [1000, 120, 10]],
                 '-2 days' => [[1000, 100, 10], [3000, 390, 30]],
+            ], null],
+        ];
+    }
+
+    /**
+     * A split that was off before it was changed (a page cache, say) was forgotten with the change, though the results
+     * still have those days: one in doubt had a winner then
+     *
+     * @dataProvider splitsThatWereChanged
+     * @param array<string, array{array{int, int}, array{int, int}}> $days The original and the variant (visitors,
+     *     converted ones) before the change, that day, and since
+     * @param string|null $split What's said of it
+     */
+    public function testEachDayIsComparedWithTheSplitItHad(int $before, int $since, array $days, ?string $split): void
+    {
+        $test = $this->createTest(['startedAt' => '-14 days']);
+        $test->getFirstVariant()->trafficShare = $before;
+        $this->changeSplit($test, $since, '-6 days');
+        foreach ($days as $day => [$original, $variant]) {
+            $this->addStats($test, Test::VARIANT_CONTROL, $original[0], $original[1], on: $day);
+            $this->addStats($test, Test::VARIANT_VARIANT, $variant[0], $variant[1], on: $day);
+        }
+
+        $stats = ABTestCraft::getInstance()->stats->getSummaryStats($test);
+
+        $this->assertSame(Test::VARIANT_VARIANT, $stats['winner']);
+        $this->assertSame($split !== null, $stats['srm']['detected']);
+        $this->assertSame($split === null ? null : 'split', $stats['doubt']['reason'] ?? null);
+        $this->assertStringContainsString((string) $split, $stats['doubt']['text'] ?? '');
+    }
+
+    /** @return array<string, array<mixed>> */
+    public static function splitsThatWereChanged(): array
+    {
+        return [
+            'it was off before' => [50, 75, [
+                '-10 days' => [[3000, 300], [2500, 330]],
+                '-2 days' => [[1000, 100], [3000, 390]],
+            ], 'the split is Original 42.1%, Variant 57.9%, but by the traffic split of each day it should be Original '
+                . '39.5%, Variant 60.5%.'],
+            'it was off before, as it is meant to be now' => [50, 40, [
+                '-10 days' => [[3600, 360], [2400, 330]],
+                '-2 days' => [[1800, 180], [1200, 165]],
+            ], 'the split is Original 60%, Variant 40%, but by the traffic split of each day it should be Original '
+                . '53.3%, Variant 46.7%.'],
+            'it never was' => [50, 75, [
+                '-10 days' => [[3000, 300], [3000, 390]],
+                '-2 days' => [[1000, 100], [3000, 390]],
+            ], null],
+            'it was off long ago, and many have come since' => [50, 75, [
+                '-10 days' => [[700, 70], [560, 73]],
+                '-2 days' => [[5000, 500], [15000, 1950]],
+            ], null],
+            // By the clock, 62.5% were to get the variant that day. Nobody knows how many came before noon
+            'most came in the morning of the day it was changed' => [50, 75, [
+                '-10 days' => [[3000, 300], [3000, 390]],
+                '-6 days' => [[2700, 270], [3300, 429]],
+                '-2 days' => [[1000, 100], [3000, 390]],
             ], null],
         ];
     }

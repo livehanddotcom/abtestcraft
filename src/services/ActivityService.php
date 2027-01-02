@@ -36,6 +36,9 @@ use livehand\abtestcraft\records\TestRecord;
  */
 class ActivityService extends Component
 {
+    /** What a change of the traffic split is called in the history */
+    public const TRAFFIC_SPLIT = 'Traffic split';
+
     /**
      * What's making things happen when no person is (Activity::BY_*): set
      * around scheduled starts, the guardrail and the winner rule, which can
@@ -237,7 +240,7 @@ class ActivityService extends Component
                     : [],
             ],
             'trafficSplit' => [
-                'label' => 'Traffic split',
+                'label' => self::TRAFFIC_SPLIT,
                 'value' => implode(', ', array_map(
                     fn(string $key, int $share) => $share . '% ' . lcfirst($test->getVersionLabel($key)),
                     array_keys($test->getTrafficShares()),
@@ -511,7 +514,7 @@ class ActivityService extends Component
      */
     public function splitChangedAt(Test $test): ?DateTime
     {
-        return $this->changesSinceStart($test, 'Traffic split')[0][0] ?? null;
+        return $this->changesSinceStart($test, self::TRAFFIC_SPLIT)[0][0] ?? null;
     }
 
     /**
@@ -519,16 +522,17 @@ class ActivityService extends Component
      * changed that day.
      *
      * @param string[] $dates
+     * @param bool $onlyWholeDays Whether to leave out the days it was changed on
      * @return array<string, array<string, float>> By date, without those the history doesn't tell it of
      */
-    public function splitsOn(Test $test, array $dates): array
+    public function splitsOn(Test $test, array $dates, bool $onlyWholeDays = false): array
     {
         // Each split with its first and last second, the last one first
         $splits = [];
         $to = PHP_INT_MAX;
         $shares = $test->getTrafficShares();
         $versions = array_keys($shares);
-        foreach ($this->changesSinceStart($test, 'Traffic split') as [$at, $change]) {
+        foreach ($this->changesSinceStart($test, self::TRAFFIC_SPLIT) as [$at, $change]) {
             $splits[] = [$at->getTimestamp(), $to, $shares];
             $to = $at->getTimestamp();
             // "50% original, 30% variant A, 20% variant B" (describeSettings())
@@ -549,7 +553,8 @@ class ActivityService extends Component
             $sums = array_fill_keys($versions, 0);
             foreach ($splits as [$from, $to, $shares]) {
                 $seconds = max(0, min($end, $to) - max($start, $from));
-                if ($seconds > 0 && $shares === null) {
+                $isPart = $seconds > 0 && $seconds < $end - $start;
+                if (($seconds > 0 && $shares === null) || ($isPart && $onlyWholeDays)) {
                     continue 2;
                 }
                 foreach ($versions as $version) {

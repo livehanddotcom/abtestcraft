@@ -1204,7 +1204,11 @@
                 <strong>Visitors aren't split as configured.</strong>
                 {% if isMulti and stats.srm.actual is defined %}
                     The split is {{ stats.srm.actual|map((pct, v) => labels[v] ~ ' ' ~ pct ~ '%')|join(', ') }},
-                    but the test sends {{ stats.srm.expected|map((pct, v) => labels[v] ~ ' ' ~ pct ~ '%')|join(', ') }}.
+                    but {{ stats.srm.isByDay ?? false ? 'by the traffic split of each day it should be' : 'the test sends' }}
+                    {{ stats.srm.expected|map((pct, v) => labels[v] ~ ' ' ~ pct ~ '%')|join(', ') }}.
+                {% elseif stats.srm.isByDay ?? false %}
+                    {{ stats.srm.actualVariantPercent }}% of visitors saw the variant, but by the traffic split of each
+                    day it should be {{ stats.srm.expectedVariantPercent }}%.
                 {% else %}
                     {{ stats.srm.actualVariantPercent }}% of visitors are seeing the variant, but the test sends
                     {{ stats.srm.expectedVariantPercent }}% there.
