@@ -237,7 +237,7 @@
     .abtc-tabs button:focus-visible { outline: 2px solid #6366f1; outline-offset: 1px; }
     .abtc-breakdown .abtc-total td { border-top: 1px solid var(--abtc-line); font-weight: 600; }
     .abtc-breakdown .abtc-verdict-cell { white-space: nowrap; }
-    .abtc-breakdown .abtc-verdict-cell[data-verdict=tooFew], .abtc-breakdown .abtc-verdict-cell[data-verdict=noDifference] { color: var(--abtc-muted); }
+    .abtc-breakdown .abtc-verdict-cell[data-verdict=tooFew], .abtc-breakdown .abtc-verdict-cell[data-verdict=noDifference], .abtc-breakdown .abtc-verdict-cell[data-verdict=notCompared] { color: var(--abtc-muted); }
     .abtc-breakdown .abtc-verdict-cell[data-verdict=better] { color: #15803d; font-weight: 600; }
     .abtc-breakdown .abtc-verdict-cell[data-verdict=worse] { color: #b91c1c; font-weight: 600; }
     .abtc-breakdown-note { margin: 8px 0 0; font-size: 12px; }
@@ -1415,6 +1415,7 @@
             better: 'Variant likely better',
             worse: 'Variant likely worse',
             noDifference: 'No clear difference',
+            notCompared: 'Not compared',
             tooFew: 'Too few visitors to tell',
             mixed: '',
             total: '',
@@ -1433,7 +1434,11 @@
                 </div>
                 <div class="light" style="font-size: 13px;">
                     {{ isRevenue ? 'Revenue per visitor' : 'Conversion rate on ' ~ goalName }} for each group of visitors, by the group they were in when they first saw the page.
-                    Groups are for spotting where a change works best: decide on the whole test's result, or run a new test aimed at the group.
+                    {% if stats.breakdownDoubt ?? null %}
+                        <strong>This test's groups aren't compared.</strong> {{ stats.breakdownDoubt }}
+                    {% else %}
+                        Groups are for spotting where a change works best: decide on the whole test's result, or run a new test aimed at the group.
+                    {% endif %}
                     {% if stats.breakdownSince %}Groups are counted from {{ stats.breakdownSince|date('M j, Y', craft.abtestcraft.siteTimeZone) }}, when this site upgraded, so they cover fewer visitors than the whole test.{% endif %}
                 </div>
                 {% for key, dimension in tabs %}

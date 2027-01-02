@@ -443,6 +443,7 @@ With several groups, one will often look like a winner by chance, so:
 - A row says **Too few visitors to tell** until at least one variant has.
 - Otherwise it says **Variant likely better** or **Variant likely worse** only when the difference holds after correcting for the number of groups compared (Holm–Bonferroni), and **No clear difference** when it doesn't.
 - Groups never call a winner, and a group's verdict can come and go as visitors arrive: the higher confidence a test's winner needs after its planned sample isn't asked of groups. Decide on the whole test's result, or run a new test aimed at the group.
+- If the traffic split was changed during the test, or the test's result is in doubt, the groups show their numbers, but each says **Not compared**. What makes the whole test's numbers misleading does the same in every group, and only the whole test's result allows for it.
 
 The breakdown is also on the shared results link, in its PDF, and in the CSV export (`./craft abtestcraft/tests/export`). Tests that were already running when a site updated to 1.7.0 have groups from the update onwards, and say so.
 

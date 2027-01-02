@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace livehand\abtestcraft\tests\Support;
 
+use Craft;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use DateTime;
@@ -69,6 +70,25 @@ final class StoredResults
     }
 
     /**
+     * What the breakdown has of a group of visitors
+     *
+     * @param array<string, array{int, int}> $versions How many of them there are of each version, and how many converted
+     */
+    public static function addGroup(Test $test, string $dimension, string $value, array $versions): void
+    {
+        $any = TrackingService::ANY_GOAL;
+        $of = ['testId' => $test->id, 'date' => SiteTime::date(new DateTime()), 'dimension' => $dimension, 'value' => $value];
+        foreach ($versions as $version => [$visitors, $converted]) {
+            foreach (array_filter([$any, $test->primaryGoalType]) as $goal) {
+                $numbers = ['visitors' => $goal === $any ? $visitors : 0, 'convertedVisitors' => $converted];
+                $row = $of + ['variant' => $version, 'goalType' => $goal] + $numbers;
+                // (The table has no dates of its own, which Db::insert() would add)
+                Craft::$app->getDb()->createCommand()->insert('{{%abtestcraft_segment_stats}}', $row)->execute();
+            }
+        }
+    }
+
+    /**
      * The variants get other shares of the traffic, from noon on a day
      *
      * @param int|array<string, int> $shares The first one's, or each one's
@@ -94,7 +114,7 @@ final class StoredResults
     /** Takes all of it away again */
     public static function remove(Test $test): void
     {
-        foreach (['daily_stats', 'visitors', 'visitor_goals'] as $table) {
+        foreach (['daily_stats', 'segment_stats', 'visitors', 'visitor_goals'] as $table) {
             Db::delete("{{%abtestcraft_$table}}", ['testId' => $test->id]);
         }
     }

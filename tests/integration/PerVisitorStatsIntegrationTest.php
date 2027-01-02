@@ -767,7 +767,7 @@ class PerVisitorStatsIntegrationTest extends Unit
         $batch = ABTestCraft::getInstance()->stats->getBatchTestStats([$test])[$test->id];
         $single = ABTestCraft::getInstance()->stats->getTestStats($test);
         // Only on the results page: the per-day and per-group breakdowns
-        unset($single['dailyStats'], $single['breakdown'], $single['breakdownSince']);
+        unset($single['dailyStats'], $single['breakdown'], $single['breakdownSince'], $single['breakdownDoubt']);
 
         $this->assertEquals($single['winnerCalledAt'], $batch['winnerCalledAt']);
         unset($single['winnerCalledAt'], $batch['winnerCalledAt']);

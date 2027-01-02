@@ -372,6 +372,7 @@ class CrossChecksIntegrationTest extends Unit
 
         $this->assertSame([$winner, null], [$stats['winner'], $stats['lacksVisitors']]);
         $this->assertSame($holds === null ? [] : ['split' => $holds], $stats['crossChecks']);
+        $this->assertSame([], $stats['unconfirmed']);
         $this->assertSame($holds === false ? 'splitChanged' : null, $stats['doubt']['reason'] ?? null);
         if ($holds === false) {
             $day = (new DateTime('-6 days'))->format('M j');
@@ -555,6 +556,72 @@ class CrossChecksIntegrationTest extends Unit
         $this->assertSame([self::VARIANT, ['split' => true]], [$stats['winner'], $stats['crossChecks']]);
     }
 
+    /**
+     * What the results say of a variant beside the winner ("also beat the original") has to be clear there, too. So it
+     * stays once the test has ended and its visitors were removed.
+     *
+     * @dataProvider variantsBesideTheWinner
+     * @param int[] $before Each variant's share until noon six days ago
+     * @param int[] $since
+     * @param array<string, int[][]> $days
+     */
+    public function testWhatsSaidOfAnotherVariantHasToBeClearThereToo(
+        array $before,
+        array $since,
+        array $days,
+        bool $isClear,
+        bool $alsoWon,
+    ): void {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest(2);
+        foreach ($test->getVariants() as $i => $variant) {
+            $variant->trafficShare = $before[$i];
+        }
+        StoredResults::changeSplit($test, array_combine([self::VARIANT, 'variant2'], $since), '-6 days');
+        $this->addResults($test, $days);
+        $says = function (Test $test) use ($plugin): array {
+            $stats = $plugin->stats->getSummaryStats($test);
+
+            return [
+                $stats['winner'], $stats['crossChecks'], $stats['doubt'], $stats['nearMisses'],
+                $stats['comparisons']['variant2']['significant'], $stats['runnerUp'],
+            ];
+        };
+        $expected = [self::VARIANT, ['split' => true], null, [], $isClear, $alsoWon ? 'variant2' : null];
+
+        $this->assertSame($expected, $says($test));
+
+        TestRecord::updateAll(['status' => Test::STATUS_COMPLETED], ['id' => $test->id]);
+        $test = $plugin->tests->getTestById((int) $test->id);
+        $plugin->stats->rememberCrossChecks($test);
+        foreach (['visitors', 'visitor_goals'] as $table) {
+            Db::delete("{{%abtestcraft_$table}}", ['testId' => $test->id]);
+        }
+        $this->assertSame($expected, $says($test));
+    }
+
+    /** @return array<string, array<mixed>> */
+    public static function variantsBesideTheWinner(): array
+    {
+        // Of the visitors from before 12% have converted by now, and 8% of the others. Of the first variant's, 18% and 12%
+        $older = fn(int $before, int $since): array => [[20, 60], [33, 10], [
+            '-10 days' => [[4000, 480], [4000, 720], [12000, $before]],
+            '-2 days' => [[11400, 912], [6600, 792], [2000, $since]],
+        ]];
+        $newer = fn(int $before, int $since): array => [[33, 10], [20, 60], [
+            '-10 days' => [[11400, 1368], [6600, 1188], [2000, $before]],
+            '-2 days' => [[4000, 320], [4000, 480], [12000, $since]],
+        ]];
+
+        return [
+            'hardly better than the original, and its visitors are older' => [...$older(1480, 170), false, false],
+            '... and it does worse' => [...$older(1250, 140), false, false],
+            'better, too' => [...$older(1760, 200), true, true],
+            'hardly worse, and its visitors are newer' => [...$newer(235, 930), false, false],
+            'worse' => [...$newer(160, 640), true, false],
+        ];
+    }
+
     /** A split that the history doesn't tell: those who came by it are left out */
     public function testWhoCameByASplitNobodyKnowsIsLeftOut(): void
     {
@@ -619,6 +686,97 @@ class CrossChecksIntegrationTest extends Unit
             $keys = ['crossChecks' => 0, 'doubt' => 0, 'winner' => 0];
             $this->assertSame(array_intersect_key($before, $keys), array_intersect_key($after, $keys), $when);
         }
+    }
+
+    // ========================================
+    // The breakdown by group
+    // ========================================
+
+    /**
+     * What makes the whole test's numbers misleading does the same in every group of visitors, and nothing there allows
+     * for it. So a group has its numbers then, and doesn't say that a version is likely better.
+     *
+     * @dataProvider testsWithGroups
+     * @param int[]|null $split The variant's share before noon six days ago, and since
+     * @param array<string, array{int[], int[]}> $days
+     * @param string|null $says Why groups aren't compared
+     */
+    public function testGroupsArentComparedThenEither(?array $split, array $days, ?string $says, int $minimumDays = 7): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $plugin->getSettings()->minimumTestDays = $minimumDays;
+        $test = $this->createTest();
+        if ($split !== null) {
+            $test->getFirstVariant()->trafficShare = $split[0];
+            StoredResults::changeSplit($test, $split[1], '-6 days');
+        }
+        $this->addResults($test, $days);
+        $of = fn(int $visitors, int $original, int $variant): array => [
+            self::CONTROL => [$visitors, $original], self::VARIANT => [$visitors, $variant],
+        ];
+        StoredResults::addGroup($test, 'device', 'mobile', $of(20000, 2000, 2500));
+        StoredResults::addGroup($test, 'device', 'desktop', $of(20000, 2000, 2010));
+        StoredResults::addGroup($test, 'campaign', 'spring', $of(20000, 2500, 2000));
+        StoredResults::addGroup($test, 'campaign', 'summer', $of(300, 30, 60));
+
+        $stats = $plugin->stats->getTestStats($test);
+
+        $verdicts = fn(string $dimension): array => array_column($stats['breakdown'][$dimension]['rows'], 'verdict', 'value');
+        $devices = ['mobile' => 'better', 'desktop' => 'noDifference'];
+        $campaigns = ['spring' => 'worse', 'summer' => 'tooFew'];
+        if ($says === null) {
+            $this->assertNull($stats['breakdownDoubt']);
+            $this->assertSame([$devices, $campaigns], [$verdicts('device'), $verdicts('campaign')]);
+
+            return;
+        }
+        $this->assertStringStartsWith($says, (string) $stats['breakdownDoubt']);
+        $not = fn(array $verdicts): array => array_fill_keys(array_keys($verdicts), 'notCompared');
+        $this->assertSame([$not($devices), ['summer' => 'tooFew'] + $not($campaigns)], [
+            $verdicts('device'), ['summer' => $verdicts('campaign')['summer']] + $verdicts('campaign'),
+        ]);
+        $mobile = $stats['breakdown']['device']['rows'][0];
+        $this->assertSame([null, null, 25.0], [$mobile['verdictVariant'], $mobile['verdictLabel'], $mobile['difference']]);
+    }
+
+    /** @return array<string, array<mixed>> */
+    public static function testsWithGroups(): array
+    {
+        $changed = [
+            '-10 days' => [[9000, 1080], [1000, 160]],
+            '-2 days' => [[4000, 320], [4000, 490]],
+        ];
+        $missed = ['now' => [[400, 200], [370, 215, 30, 30]]];
+
+        return [
+            'nothing was changed, and nobody missed' => [null, ['now' => [[4000, 400], [4000, 520]]], null],
+            'the split was changed, and the variant wins all the same' => [[10, 50], $changed, 'The traffic split was changed'],
+            'it was, but hardly anybody came before' => [[50, 20], [
+                '-10 days' => [[300, 30], [300, 30]], '-2 days' => [[12000, 1200], [2800, 340]],
+            ], null],
+            'it was, and the test hasn\'t run for long enough' => [[10, 50], $changed, 'The traffic split was changed', 30],
+            'some of the variant\'s visitors were missed' => [null, $missed, "Some of one version's visitors"],
+            'some were, and the test hasn\'t run for long enough' => [null, $missed, "Some of one version's visitors", 30],
+            'as many of each version were missed' => [null, ['now' => [[4000, 400, 40, 40], [4000, 520, 40, 40]]], null],
+            'visitors aren\'t split as configured' => [null, ['now' => [[4000, 400], [3000, 420]]], 'First see why'],
+        ];
+    }
+
+    /** Once visitors were missed unevenly, that's the reason from then on, though it shows less and less */
+    public function testWhyGroupsArentComparedStaysTheSame(): void
+    {
+        $plugin = ABTestCraft::getInstance();
+        $test = $this->createTest();
+        $this->setResults($test, [self::CONTROL => [400, 200], self::VARIANT => [370, 215, 30, 30]]);
+        $plugin->stats->getSummaryStats($test);
+        // By now as many of each were
+        $this->addResults($test, ['now' => [[4000, 400, 300], [4000, 400, 300]]]);
+        $says = $plugin->stats->getTestStats($test)['breakdownDoubt'];
+        $this->assertStringStartsWith("Some of one version's visitors", (string) $says);
+
+        $plugin->state->delete(StatsService::LOOKS_KEY . $test->id);
+        $plugin->stats->invalidateStatsCache((int) $test->id);
+        $this->assertNull($plugin->stats->getTestStats($test)['breakdownDoubt']);
     }
 
     // ========================================

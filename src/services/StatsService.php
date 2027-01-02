@@ -236,6 +236,10 @@ class StatsService extends Component
             $stats['judgedOn'] === Goal::JUDGE_REVENUE ? ['cap' => $stats['revenue']['capExact'] ?? null] : null
         );
         $stats['breakdownSince'] = ABTestCraft::getInstance()->segments->getBreakdownSince($test);
+        $stats['breakdownDoubt'] = $this->findBreakdownDoubt($test, $stats);
+        if ($stats['breakdownDoubt'] !== null) {
+            $stats['breakdown'] = SegmentsService::withoutVerdicts($stats['breakdown']);
+        }
 
         if ($isFinal && !$this->isRevenueUnread) {
             Craft::$app->getCache()->set($cacheKey, ['fingerprint' => $fingerprint, 'stats' => $stats], 0);
@@ -559,7 +563,9 @@ class StatsService extends Component
         $claims = Variant::isVariantKey($winner)
             ? [$winner => true]
             : array_fill_keys(array_intersect($clearlyWorse, $activeVariants), false);
-        $crossChecks = [];
+        // What it says of the variants beside the winner is only said if it's clear there, too
+        $beside = array_diff(array_keys($called), array_keys($claims));
+        $crossChecks = $unconfirmed = [];
         $others = $verdictReady
             ? $this->otherComparisons(
                 $test,
@@ -581,10 +587,18 @@ class StatsService extends Component
                 [$differing, $storedLooks] = [$judged['called'], $judged['stored']];
             }
             $crossChecks[$check] = self::holds($claims, $theirs, array_keys($differing), $compare, $alpha);
+            foreach ($beside as $key) {
+                if (!isset($differing[$key]) || $theirs[$key]['better'] !== $comparisons[$key]['better']) {
+                    $unconfirmed[] = $key;
+                }
+            }
         }
         if ($test->isCompleted() && ($others !== [] || ($verdictReady && $isJudgedOnce))) {
             // (Read last: cleanup writes it before it removes what these are worked out from)
-            $crossChecks = $this->keptCrossChecks($test) ?? $crossChecks;
+            [$crossChecks, $unconfirmed] = $this->keptCrossChecks($test) ?? [$crossChecks, $unconfirmed];
+        }
+        foreach ($unconfirmed as $key) {
+            $comparisons[$key]['significant'] = false;
         }
         // (Once visitors were missed unevenly, that's what a result that doesn't hold is put down to)
         $isMissing = (isset($crossChecks[self::AMONG_COUNTED]) && in_array(false, $crossChecks, true))
@@ -606,7 +620,7 @@ class StatsService extends Component
         $nearMisses = array_values(array_filter(
             $verdictReady ? $activeVariants : [],
             fn(string $key) => !$comparisons[$key]['significant'] && $comparisons[$key]['better']
-                && ($adjusted[$key] ?? 1.0) <= $alpha
+                && ($adjusted[$key] ?? 1.0) <= $alpha && !in_array($key, $unconfirmed, true)
         ));
 
         // When a variant won, whether another one also beat the original without a clear gap between them
@@ -743,6 +757,8 @@ class StatsService extends Component
             'srm' => $srm,
             // Whether the result holds in the other comparisons that were asked for it (otherComparisons())
             'crossChecks' => $crossChecks,
+            // Variants beside the winner that differ from the original by the results' own numbers, but not there
+            'unconfirmed' => array_values(array_unique($unconfirmed)),
             // The version some of whose visitors were never counted, if that matters
             'lacksVisitors' => $lacksVisitors,
             // Of each version's visitors, those who were missed at first (TrackingService::recordMissedVisitor())
@@ -982,28 +998,31 @@ class StatsService extends Component
     }
 
     /**
-     * Before cleanup removes an ended test's visitors, keep whether its result holds in the comparisons that need them
+     * Before cleanup removes an ended test's visitors, keep what the comparisons that need them say of its result
      */
     public function rememberCrossChecks(Test $test): void
     {
-        // (Results kept since before an update don't have it)
-        $checks = $this->getSummaryStats($test)['crossChecks'] ?? [];
+        ['crossChecks' => $checks, 'unconfirmed' => $unconfirmed] = $this->getSummaryStats($test);
         if ($checks !== []) {
-            ABTestCraft::getInstance()->state->add(self::CROSS_CHECKS_KEY . $test->id, (string) json_encode($checks));
+            ABTestCraft::getInstance()->state->add(
+                self::CROSS_CHECKS_KEY . $test->id,
+                (string) json_encode([$checks, $unconfirmed])
+            );
         }
     }
 
     /**
-     * @return array<string, bool>|null
+     * @return array{array<string, bool>, string[]}|null Whether its result holds in each, and the variants beside the
+     *     winner that aren't clear
      */
     private function keptCrossChecks(Test $test): ?array
     {
         $kept = $test->id !== null && $test->isCompleted()
             ? ABTestCraft::getInstance()->state->get(self::CROSS_CHECKS_KEY . $test->id)
             : null;
-        $checks = json_decode((string) $kept, true);
+        $said = json_decode((string) $kept, true);
 
-        return is_array($checks) ? $checks : null;
+        return is_array($said) && isset($said[0], $said[1]) ? $said : null;
     }
 
     /**
@@ -1464,6 +1483,29 @@ class StatsService extends Component
         }
 
         return null;
+    }
+
+    /**
+     * Why the versions can't be compared within groups of visitors, if they can't. What makes the whole test's numbers
+     * misleading does so in every group, and only the whole test is also compared in other ways (otherComparisons()).
+     */
+    private function findBreakdownDoubt(Test $test, array $stats): ?string
+    {
+        $visitors = array_intersect_key($stats['visitors'], array_flip($stats['activeVersions']));
+        // (The other comparisons are only asked once the test has enough visitors: a group can have them before)
+        $isMissed = isset($stats['crossChecks'][self::AMONG_COUNTED])
+            || self::isMissedUnevenly($visitors, $stats['missedVisitors']);
+        $isChanged = isset($stats['crossChecks'][self::BY_SPLIT])
+            || (!$stats['verdictReady'] && ABTestCraft::getInstance()->activity->hasSplitChanged($test));
+
+        return match (true) {
+            $isMissed => "Some of one version's visitors may never have been counted. Go by the whole test's result, "
+                . 'which allows for that.',
+            $isChanged => 'The traffic split was changed, so in every group one version has more of the latest '
+                . "visitors, who have had less time to convert. Go by the whole test's result, which allows for that.",
+            $stats['doubt'] !== null => "First see why the test's result is in doubt.",
+            default => null,
+        };
     }
 
     /**

@@ -338,6 +338,12 @@ class ConsoleCommandsIntegrationTest extends Unit
         $this->assertStringContainsString("Don't rely on these results yet. The traffic split was changed on", $output);
         $this->assertStringContainsString("the result isn't clear. Let the test run on until it is.", $output);
 
+        $mobile = [Test::VARIANT_CONTROL => [20000, 2000], Test::VARIANT_VARIANT => [20000, 2500]];
+        StoredResults::addGroup($test, 'device', 'mobile', $mobile);
+        [, $output] = $this->craft('abtestcraft/tests/export', (string) $test->id);
+        $this->assertStringContainsString('"Groups not compared","The traffic split was changed, so', $output);
+        $this->assertMatchesRegularExpression('/^device,Mobile,.*,25,"Not compared"$/m', $output);
+
         $ended = ['status' => Test::STATUS_COMPLETED, 'endedAt' => Db::prepareDateForDb(new DateTime())];
         Db::update('{{%abtestcraft_tests}}', $ended, ['id' => $test->id]);
         [, $output] = $this->craft('abtestcraft/tests/stats', (string) $test->id);

@@ -540,6 +540,28 @@ class SegmentsService extends Component
     }
 
     /**
+     * The breakdown with its numbers only, for a test whose versions can't be compared within a group
+     * (StatsService::findBreakdownDoubt())
+     *
+     * @param array<string, array<string, mixed>> $breakdown As getBreakdown() gives it
+     * @return array<string, array<string, mixed>>
+     */
+    public static function withoutVerdicts(array $breakdown): array
+    {
+        $unsaid = ['verdict' => 'notCompared', 'verdictVariant' => null, 'verdictLabel' => null];
+        foreach ($breakdown as $dimension => ['rows' => $rows]) {
+            $breakdown[$dimension]['rows'] = array_map(
+                fn(array $row): array => in_array($row['verdict'], ['better', 'worse', 'noDifference'], true)
+                    ? $unsaid + $row
+                    : $row,
+                $rows
+            );
+        }
+
+        return $breakdown;
+    }
+
+    /**
      * Numbers for one row: each version's visitors and conversion rate, each
      * variant's relative difference from the original, whether it has the
      * planned sample for the group's own rate (at the level corrected for the

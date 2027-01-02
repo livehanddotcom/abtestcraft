@@ -661,6 +661,9 @@ class ControlPanelPagesIntegrationTest extends Unit
             }
         }
         StoredResults::changeSplit($test, 10, '-5 days');
+        StoredResults::addGroup($test, 'device', 'mobile', [
+            Test::VARIANT_CONTROL => [20000, 2000], Test::VARIANT_VARIANT => [20000, 2500],
+        ]);
         $text = function () use ($test): string {
             $html = html_entity_decode(strip_tags($this->results($test)), ENT_QUOTES);
 
@@ -672,6 +675,9 @@ class ControlPanelPagesIntegrationTest extends Unit
         $this->assertStringContainsString("the result isn't clear. Let the test run on until it is.", $now);
         $this->assertStringContainsString("the result isn't clear. Until it is, a winner chosen now may be the wrong one.", $now);
         $this->assertStringNotContainsString('safe to act on', $now);
+        $this->assertStringContainsString("This test's groups aren't compared. The traffic split was changed, so", $now);
+        $this->assertStringContainsString('Mobile 20,000 / 20,000 10% 12.5% +25% Not compared', $now);
+        $this->assertStringNotContainsString('likely better', $now);
 
         $ended = ['status' => Test::STATUS_COMPLETED, 'endedAt' => Db::prepareDateForDb(new DateTime())];
         Db::update('{{%abtestcraft_tests}}', $ended, ['id' => $test->id]);

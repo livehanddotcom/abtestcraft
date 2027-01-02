@@ -472,6 +472,7 @@ class TestsController extends Controller
             'better' => 'likely better',
             'worse' => 'likely worse',
             'noDifference' => 'No clear difference',
+            'notCompared' => 'Not compared',
             'tooFew' => $stats['judgedOn'] === 'revenue'
                 ? 'Too few visitors or buyers to tell'
                 : 'Too few visitors to tell',
@@ -498,6 +499,9 @@ class TestsController extends Controller
         $rows[] = $header;
         if ($stats['breakdownSince'] instanceof \DateTime) {
             $rows[] = ['Groups counted from', $stats['breakdownSince']->format('Y-m-d')];
+        }
+        if ($stats['breakdownDoubt'] !== null) {
+            $rows[] = ['Groups not compared', $stats['breakdownDoubt']];
         }
         foreach ($stats['breakdown'] as $dimension => $breakdown) {
             foreach ([...$breakdown['rows'], $breakdown['total']] as $row) {
