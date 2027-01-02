@@ -1248,7 +1248,8 @@ class StatsService extends Component
                 . number_format($stats['missedVisitors'][$version]) . ' of its '
                 . number_format($activeVisitors[$version]) . ' were only counted when they came back or reached a '
                 . "goal, as their browser's report of the first page didn't arrive. Any who did neither were never "
-                . 'counted, so its results can look better than they are.'];
+                . "counted, so its results can look better than they are, or worse if its clicks weren't reported "
+                . 'either.'];
         }
         $srm = $stats['srm'];
         if ($srm['detected'] ?? false) {

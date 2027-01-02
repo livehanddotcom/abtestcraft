@@ -615,7 +615,7 @@ class ControlPanelPagesIntegrationTest extends Unit
         $cases = [
             'split' => [[24000, 2400, 16000, 1920], "Visitors aren't split as the test is set to: the split is Original 60%, Variant 40%, but it should be Original 50%, Variant 50%."],
             'none' => [[16000, 1600, 16000, 0], "The variant has no form submissions, though about 1,600 were expected at the other versions' rate."],
-            'uncounted' => [[16000, 1600, 15600, 1716], "The variant may be missing visitors: 1,000 of its 15,600 were only counted when they came back or reached a goal, as their browser's report of the first page didn't arrive.", 1000],
+            'uncounted' => [[16000, 1600, 15600, 1716], "The variant may be missing visitors: 1,000 of its 15,600 were only counted when they came back or reached a goal, as their browser's report of the first page didn't arrive. Any who did neither were never counted, so its results can look better than they are, or worse if its clicks weren't reported either.", 1000],
         ];
         foreach ($cases as $case => $of) {
             [$numbers, $why, $missed] = $of + [2 => 0];

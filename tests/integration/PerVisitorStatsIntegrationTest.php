@@ -397,6 +397,16 @@ class PerVisitorStatsIntegrationTest extends Unit
         // The same numbers match a 40% split
         $test->getFirstVariant()->trafficShare = 40;
         $this->assertFalse(ABTestCraft::getInstance()->stats->getTestStats($test)['srm']['detected']);
+
+        // With a few visitors, nobody has to worry yet
+        foreach ([[75, 24, false], [75, 25, true]] as [$original, $variant, $isFlagged]) {
+            $small = $this->createTest(['startedAt' => '-3 days']);
+            $this->addStats($small, Test::VARIANT_CONTROL, visitors: $original);
+            $this->addStats($small, Test::VARIANT_VARIANT, visitors: $variant);
+            $srm = ABTestCraft::getInstance()->stats->getTestStats($small)['srm'];
+            $this->assertLessThan(0.001, $srm['pValue']);
+            $this->assertSame($isFlagged, $srm['detected']);
+        }
     }
 
     /**
@@ -732,10 +742,18 @@ class PerVisitorStatsIntegrationTest extends Unit
         $off = ['disabledAt' => Db::prepareDateForDb(new DateTime())];
         Db::update('{{%abtestcraft_variants}}', $off, ['testId' => $test->id, 'key' => 'variant2']);
         $plugin->variants->forget((int) $test->id);
+        $test = $plugin->tests->getTestById((int) $test->id);
 
-        $stats = $plugin->stats->getSummaryStats($plugin->tests->getTestById((int) $test->id));
-
+        $stats = $plugin->stats->getSummaryStats($test);
         $this->assertSame([Test::VARIANT_VARIANT, null], [$stats['winner'], $stats['lacksVisitors']]);
+
+        // Nor once the others get another share
+        $onDay = ['date' => SiteTime::date(new DateTime('-6 days'))];
+        Db::update('{{%abtestcraft_daily_stats}}', $onDay, ['testId' => $test->id]);
+        $this->changeSplit($test, 40, '-4 days');
+        $stats = $plugin->stats->getSummaryStats($test);
+        $this->assertSame([Test::VARIANT_VARIANT, null], [$stats['winner'], $stats['lacksVisitors']]);
+        $this->assertSame([false, 50.7], [$stats['srm']['detected'], $stats['srm']['expected']['control']]);
     }
 
     /** It's judged once then, at the threshold itself, with the visitors nobody counted as well */

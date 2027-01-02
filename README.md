@@ -329,7 +329,7 @@ Each test also has, on its settings page:
 - **When a result can't be relied on.** The results page, the Tests list, the dashboard widget, shared links and the emails say not to act on a result yet, and why, if
   - the split check fails;
   - a version had no conversions on a goal that the others' rate says it should have had at least 10 on (it doesn't have the tracked form, say);
-  - with [tested pages from Cloudflare](#serving-tested-pages-from-cloudflare), a version may only win because some of its visitors weren't counted. Something can block the reports that count them, for one version only. Those of them who come back or reach a goal are found, and the others make the version look better than it is.
+  - with [tested pages from Cloudflare](#serving-tested-pages-from-cloudflare), a version may only win because some of its visitors weren't counted. Something can block the reports that count them, for one version only. Those of them who come back or reach a goal are found, and the others make the version look better than it is (or worse, if its clicks weren't reported either).
 
   **When a Winner Is Found** doesn't act on it: you get an email instead, and can still end the test yourself. A scheduled end ends the test without recording a winner. Once a missing form or link is fixed, start a new test: the visitors from before still count as not having converted.
 - **A handful of conversions.** With fewer than 5 conversions expected in a version, Fisher's exact test is used instead of the chi-squared test, which is far too sure of itself there.
